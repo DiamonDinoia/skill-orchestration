@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.8
+- Dispatch: Mistral-Large stays off the routing ladder ("ladder": false), so tier picks never land on it without a pin.
+- Version fields are 2.3.8 in every manifest and skill.
+
 ## 2.3.7
 - Dispatch: the flatiron routing uses gpt-6.2-sol for the retired gpt-6.1-sol id, which stays only in the delegate_task pin_model note. GLM-5.3 is removed from the rank and the routes, and the probe dates of Kimi-K3, MiMo-V2.6-Pro-MOPD and Qwen3.8-27B-FP8 are 2026-11-13.
 - Version fields are 2.3.7 in every manifest and skill.
