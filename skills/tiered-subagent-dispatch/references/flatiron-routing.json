@@ -39,6 +39,8 @@
   "zai-org/GLM-5.3": {"vision": false, "web": false},
   "moonshotai/Kimi-K3": {"vision": false, "web": false, "probed": "2026-11-13"},
   "XiaomiMiMo/MiMo-V2.6-Pro-MOPD": {"vision": false, "web": false, "probed": "2026-11-13"},
+  "mistralai/Mistral-Large-4-1T-A52B-NVFP4": {"vision": false, "web": false, "probed": "2026-11-24", "ladder": false},
+  "mistralai/Mistral-Large-4-1T-A52B": {"vision": false, "web": false, "probed": "2026-11-24", "ladder": false},
   "mistralai/Mistral-Medium-3.5-128B": {"vision": false, "web": false, "ladder": false},
   "haiku": {"vision": true, "web": true, "probed": "2026-10-16"},
   "sonnet": {"vision": true, "web": true, "probed": "2026-10-16"},
