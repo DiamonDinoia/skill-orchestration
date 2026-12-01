@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.9
+- Docs: routing-mechanics.md records the 2026-12-01 pin pitfall. A down top-ranked pin with no flatiron rung above it moves to the tier's paid floor. The rule: check model health with `hermes-dispatch-route models` before a pin, or dispatch by tier with no pin. An empty `"paid_ladder"` keeps auto ladders off paid models; an explicit paid pin still resolves.
+- Version fields are 2.3.9 in every manifest and skill.
+
 ## 2.3.8
 - Dispatch: Mistral-Large stays off the routing ladder ("ladder": false), so tier picks never land on it without a pin.
 - Version fields are 2.3.8 in every manifest and skill.
