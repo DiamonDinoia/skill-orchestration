@@ -60,6 +60,10 @@ A flatiron model is a ladder rung only when it is healthy and it passes `--needs
 - A dispatch route with no per-task model slot silently drops the pin and runs the route's bound model. The completion lines show the substitution and no error. When the route cannot carry the pin, launch the job as a recorded background process with provider and model flags on the command line.
 - Model and provider fix at process start. A running child cannot self-switch.
 - A `hermes chat` launch whose `-m` model the resolved provider cannot serve falls back to the session default instead of erroring.
+- Pitfall 2026-12-01: a pin to the top-ranked model has no flatiron rung above it. The pin overrides the tier floor (router `ladder` L602-603). The fallback of a flatiron pin continues at the tier's paid floor (L615-616). With the paid floor set by the routing file, a down top-ranked pin moves to the paid floor model. Three principal-tier managers pinned moonshotai/Kimi-K3 while it was down. They ran on claude-opus-5-5, the principal paid floor.
+- Rule: check model health with `hermes-dispatch-route models` before a pin. The check is best-effort, because a model can be down before launch. Skip a pin that fails the check and dispatch by tier with no pin.
+- To keep every auto ladder off paid models, set `"paid_ladder": []` in `references/flatiron-routing.json`. L616 reads the empty list and adds no paid rung. The default list applies only to a missing key.
+- An empty `paid_ladder` does not disable the resolution of an explicit paid pin. `_pinned` (L686-710) resolves a family through `latest` and a paid id through the paid family shapes, never through `paid_ladder`. The dispatch route must carry the pin.
 
 ## User route override
 
