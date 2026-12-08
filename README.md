@@ -16,12 +16,12 @@ own models; the skills name a tier, never a model.
 | `manager` | Persistent orchestration role: spec first, tiered dispatch, hard context budget |
 | `tiered-subagent-dispatch` | Delegation in Hermes: best flatiron model, Sonnet, Opus, then blind review |
 
-At session start the Claude Code hook runs `scripts/models.py`: it fetches the available model
-list from the already-configured provider (Anthropic or OpenAI API key, else the opencode
-registry), prints it into context, and the agent tiers the models itself — the only classifier
-that tracks new releases. Unconfigured or failed queries print an empty list (harness defaults)
-and never block the session; discoveries cache 24h in `~/.cache/orchestration/`. Codex and the
-rule-only harnesses have no session hook and keep their own defaults.
+At session start the Claude Code hook runs `scripts/models.py`. It reads the opencode config, lists the
+models of each openai-compatible provider and scores them with a fixed 8-task eval. It prints the scores and
+the tier ladders into context. The tier map is computed from the scores, not hardcoded. A missing or stale
+cache starts a detached refresh and never blocks the session. The cache is in `~/.cache/orchestration/`
+(`models.json`, `opencode.json`). Thresholds are in `flatiron-routing.json`. Codex and the rule-only
+harnesses have no session hook and keep their own defaults.
 
 ## Install
 

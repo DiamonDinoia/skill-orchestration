@@ -56,7 +56,7 @@ INSTALL_RULES = {
     "one batched question": ("one batched question message",
                              "Write each question with the detected default"),
     "write gating": ("gates a write", "has no answer, stop"),
-    "tier map deferred": ("tier-to-model stays a later manual edit of the routing file",
+    "tier map computed": ("scripts/models.py computes it from model scores",
                           "flatiron-routing.json"),
     "plan contents": ("One row per link or command, with source path, target path and route",),
     "absolute source": ("Resolve the source in the clone with `realpath`",

@@ -123,15 +123,14 @@ waves=$(find ~/.claude/plugins -path "*skills/parallel/scripts/waves.py" | head 
 check "installed waves.py found" test -f "$waves"
 check "installed waves.py selftest" bash -c "python3 '$waves' --selftest | grep -x 'selftest: 5/5 PASS'"
 
-# The model-discovery hook ships with the plugin: hook file, installed copy self-tests, and the
-# no-credential session path prints the header (empty mapping) and exits 0, never crashing.
+# The scoring hook ships with the plugin: hook file, and the empty-HOME session path prints the
+# paid ladders and exits 0, never crashing.
 models=$(find ~/.claude/plugins -path "*scripts/models.py" | head -1)
 check "hook manifest references models.py" has "$repo/hooks/hooks.json" "models.py"
 check "installed models.py found" test -f "$models"
-check "installed models.py selftest" bash -c "python3 '$models' --selftest | grep -x 'models selftest: 3/3 PASS'"
-check "hook runs clean with no credentials" bash -c \
-  'env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY ORCHESTRATION_MODELS_FIXTURE_FILE= \
-   CLAUDE_PLUGIN_ROOT=$1 HOME=$(mktemp -d) python3 "$1/scripts/models.py" | grep -q "discovered at session start"' _ "$repo"
+check "hook runs clean under an empty HOME" bash -c \
+  'out=$(HOME=$(mktemp -d) XDG_CONFIG_HOME= ORCHESTRATION_CACHE_DIR=$(mktemp -d) python3 "$1") &&
+   grep -q "Tiers use the paid ladder" <<<"$out"' _ "${models:-$repo/scripts/models.py}"
 
 (( fail )) && echo "RESULT: FAIL" || echo "RESULT: PASS"
 exit $fail

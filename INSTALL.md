@@ -56,7 +56,7 @@ If a question whose answer gates a write has no answer, stop.
    the clone on link routes.
 7. Which model providers are configured? Ask for the detected provider names, never a key value.
    Default: the detected names, else the harness defaults. The tier-to-model map is not a question:
-   tier-to-model stays a later manual edit of the routing file
+   scripts/models.py computes it from model scores. Thresholds stay a later manual edit of the policy file
    skills/tiered-subagent-dispatch/references/flatiron-routing.json.
 8. Hermes: which profile, and should skills.auto_load gain the skill names? Default: the active
    profile, no skills.auto_load change.
