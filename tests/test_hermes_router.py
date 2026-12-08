@@ -1,5 +1,5 @@
 """Hermes router reads rank, routes and tier_floor from the scored models.json (standalone and pytest)."""
-import contextlib, io, json, os, shutil, sys, tempfile
+import atexit, contextlib, io, json, os, shutil, sys, tempfile
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -11,6 +11,7 @@ A, B, C = "org/Strong-A", "org/Mid-B", "org/Weak-C"   # best order: A strongest
 LADDERS = {"intern": [C, B, A], "junior": [C, B, A], "senior": [B, A], "principal": [A], "super": [],
            "best": [A, B, C], "cheapest": [C, B]}
 TMP = Path(tempfile.mkdtemp(prefix="hermes-router-test-"))
+atexit.register(shutil.rmtree, TMP, True)
 CACHE = TMP / "cache"
 CACHE.mkdir()
 shutil.copy(SHIPPED, TMP / "routing.json")
