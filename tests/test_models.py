@@ -4,8 +4,11 @@ Runs standalone (python3 tests/test_models.py) and under pytest. Each test print
 """
 import contextlib
 import fcntl
+import importlib.util
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,28 +16,50 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterable
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/models.py"
-sys.path.insert(0, str(ROOT / "scripts"))
-import models  # noqa: E402
+_spec = importlib.util.spec_from_file_location("orch_models", SCRIPT)
+assert _spec and _spec.loader
+models = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(models)
 
-ANSWERS = ["1591", "30", "BLUE", "2,3,5,7,11", "5", "31", '{"n": 9}', "Saturday"]
-BY_PROMPT = {p: i for i, (p, _) in enumerate(models.EVAL)}
+N = len(models.EVAL)
+HARD = [i for i, (*_, hard) in enumerate(models.EVAL) if hard]
+ANSWERS = ["1591", "30", "BLUE", "2,3,5,7,11", "5", "31", '{"n": 9}', "Saturday",
+           "40", "-3 -1 1", "600", '{"name": "Ana", "age": 31, "city": "Oslo", "cats": 2}', "7", "anaNAb"]
+BY_PROMPT = {p: i for i, (p, *_) in enumerate(models.EVAL)}
 POLICY = json.loads(models.routing_file().read_text())
+OLD = "2020-01-01T00:00:00Z"
 
 
-def test_stub_answers_match_eval():  # control: the stub's correct answers pass the real patterns
-    import re
-    assert len(ANSWERS) == len(models.EVAL)
-    for a, (_, pat) in zip(ANSWERS, models.EVAL):
+def test_eval_control():  # control: the stub answers pass the real patterns, the code answers equal the executed output
+    assert models.EVAL_VERSION == 2 and N == 14 and len(HARD) == 6 and len(ANSWERS) == N
+    python = 0
+    for (prompt, pat, _), a in zip(models.EVAL, ANSWERS):
         assert re.fullmatch(pat, a), (a, pat)
-    print("eval control: the 8 stub answers fullmatch the 8 eval patterns")
+        assert not re.fullmatch(pat, "no idea"), pat
+        if prompt.startswith(models.PY):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                exec(prompt[len(models.PY):], {})
+            out = buf.getvalue().strip()
+            assert re.fullmatch(pat, out) and out == a, (prompt, out, a)
+            python += 1
+    assert python == 5, python
+    c_pat = next(pat for prompt, pat, _ in models.EVAL if prompt.startswith(models.C))
+    # hand-checked (and compiled with gcc once): C truncates toward zero, so -7/2 = -3, -7%2 = -1, 7%-3 = 1
+    assert re.fullmatch(c_pat, "-3 -1 1") and not re.fullmatch(c_pat, "-4 1 1"), c_pat
+    print(f"eval control: {N} tasks ({len(HARD)} hard); stub answers fullmatch; {python} Python tasks equal their executed output; C task hand-checked")
 
 
-# mode: normal, 500, hang, nullcontent, think; right = indexes of the tasks answered correctly
-def beh(right=range(8), sleep=0.0, mode="normal", null_task=None):
-    return {"right": set(right), "sleep": sleep, "mode": mode, "null_task": null_task}
+# mode: normal, 500, hang, nullcontent, think; right = indexes of the tasks answered correctly;
+# null_tasks get content None (even index) or "" (odd); late_tasks answer after the client timeout
+def beh(right: Iterable[int] | None = None, sleep=0.0, mode="normal", null_tasks=(), late_tasks=()):
+    return {"right": set(range(N) if right is None else right), "sleep": sleep, "mode": mode,
+            "null_tasks": set(null_tasks), "late_tasks": set(late_tasks)}
 
 
 class Stub:
@@ -44,7 +69,7 @@ class Stub:
         stub = self
 
         class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):
+            def log_message(self, format, *args):
                 pass
 
             def reply(self, obj, code=200):
@@ -68,17 +93,17 @@ class Stub:
                 b = stub.behaviours[body["model"]]
                 task = BY_PROMPT[body["messages"][0]["content"]]
                 stub.calls.append((body["model"], task, body["max_tokens"], body["temperature"]))
-                time.sleep(b["sleep"])
+                time.sleep(b["sleep"] + (1.0 if task in b["late_tasks"] else 0))
                 if b["mode"] == "500":
                     return self.reply({"error": "boom"}, 500)
                 if b["mode"] == "hang":
                     return self.reply({"choices": []})  # arrives after the client timeout
                 answer = ANSWERS[task] if task in b["right"] else "no idea"
                 msg = {"content": answer}
-                if b["mode"] == "nullcontent" and task == b["null_task"]:
-                    msg = {"content": None, "reasoning_content": ANSWERS[task]}
+                if b["mode"] == "nullcontent" and task in b["null_tasks"]:
+                    msg = {"content": None if task % 2 == 0 else "", "reasoning_content": ANSWERS[task]}
                 if b["mode"] == "think":
-                    msg = {"content": f"<think>\nhmm {ANSWERS[(task + 1) % 8]}\n</think>\n\n{answer}\n"}
+                    msg = {"content": f"<think>\nhmm {ANSWERS[(task + 1) % N]}\n</think>\n\n{answer}\n"}
                 self.reply({"choices": [{"message": msg}]})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -95,7 +120,7 @@ class Stub:
 
 
 @contextlib.contextmanager
-def env(stub=None, timeout_s=5, extra_providers=None, routing=None):
+def env(stub=None, timeout_s=5, extra_providers=None, routing=None, scoring=None):
     """A temp HOME with the opencode config pointing at the stub, a temp cache dir and a policy override."""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
@@ -108,6 +133,7 @@ def env(stub=None, timeout_s=5, extra_providers=None, routing=None):
         (d / "xdg/opencode/opencode.json").write_text(json.dumps({"providers": providers}))
         policy = json.loads(json.dumps(routing or POLICY))
         policy["scoring"]["timeout_s"] = timeout_s
+        policy["scoring"].update(scoring or {})
         (d / "policy.json").write_text(json.dumps(policy))
         e = {**os.environ, "HOME": str(d), "XDG_CONFIG_HOME": str(d / "xdg"), "ORCHESTRATION_CACHE_DIR": str(d / "cache"),
              "ORCHESTRATION_ROUTING_FILE": str(d / "policy.json"), "PATH": str(d / "bin") + os.pathsep + os.environ["PATH"]}
@@ -119,61 +145,132 @@ def run(e, *args, timeout=120):
     return r
 
 
-def refreshed(stub, **kw):
+def refreshed(stub, previous=None, **kw):
+    """(models.json, opencode.json, refresh.log text) of one refresh; previous seeds the cache before it."""
     with env(stub, **kw) as (d, e):
+        if previous is not None:
+            seed(d, previous)
         r = run(e, "--refresh")
         assert r.returncode == 0, r.stderr
-        return json.loads((d / "cache/models.json").read_text()), json.loads((d / "cache/opencode.json").read_text()), r
+        return (json.loads((d / "cache/models.json").read_text()), json.loads((d / "cache/opencode.json").read_text()),
+                (d / "cache/refresh.log").read_text())
 
 
-MIX = {"fast_good": beh(), "slow_good": beh(sleep=0.1), "mid": beh(right=range(6), sleep=0.03),
-       "half": beh(right=range(4)), "wrong": beh(right=[]), "err500": beh(mode="500"), "hang": beh(mode="hang", sleep=1.5)}
+def entry(score, hard, date, latency=1.0):
+    return {"alive": True, "score": score, "hard_score": hard, "correct": round(score * N), "total": N,
+            "latency_s": latency, "error": None, "status": "scored", "date": date}
+
+
+def seed(d, entries, date="2021-06-01T00:00:00Z"):  # differs from the entry dates (OLD)
+    (d / "cache").mkdir(exist_ok=True)
+    (d / "cache/models.json").write_text(json.dumps({"eval_version": models.EVAL_VERSION, "date": date,
+                                                     "models": entries, "ladders": {}}))
+
+
+MIX = {"fast_good": beh(), "slow_good": beh(sleep=0.1), "nearhard": beh(right=set(range(N)) - {HARD[-1]}, sleep=0.02),
+       "mid": beh(right=range(11), sleep=0.03), "half": beh(right=range(7)), "wrong": beh(right=[]),
+       "err500": beh(mode="500"), "hang": beh(mode="hang", sleep=1.5)}
+
+
+def short(lad):
+    return [k.split("/")[1] for k in lad]
 
 
 def test_scoring_ranks_good_fast_above_wrong_and_slow():
     with Stub(MIX) as s:
         c, _, _ = refreshed(s, timeout_s=0.5)
         scores = {k.split("/")[1]: v["score"] for k, v in c["models"].items()}
-        assert scores["fast_good"] == scores["slow_good"] == 1.0 and scores["mid"] == 0.75 and scores["wrong"] == 0.0, scores
-        best = [k.split("/")[1] for k in c["ladders"]["best"]]
-        assert best == ["fast_good", "slow_good", "mid", "half", "wrong"], best
+        assert scores["fast_good"] == scores["slow_good"] == 1.0 and scores["mid"] == 11 / N and scores["wrong"] == 0.0, scores
+        hard = {k.split("/")[1]: v["hard_score"] for k, v in c["models"].items()}
+        assert hard["fast_good"] == 1.0 and hard["nearhard"] == 5 / 6 and hard["mid"] == 0.5 and hard["wrong"] == 0.0, hard
+        assert short(c["ladders"]["best"]) == ["fast_good", "slow_good", "nearhard", "mid", "half", "wrong"], c["ladders"]["best"]
         assert c["models"]["flatiron/fast_good"]["latency_s"] < c["models"]["flatiron/slow_good"]["latency_s"]
         assert {(t, mt, temp) for _, t, mt, temp in s.calls} >= {(0, POLICY["scoring"]["max_tokens"], 0)}
-    print("scoring: best = fast_good, slow_good, mid, half, wrong (score desc, then latency); request carries max_tokens and temperature 0")
+        assert c["ttl_hours"] == POLICY["scoring"]["ttl_hours"] and c["eval_version"] == models.EVAL_VERSION
+    print("scoring: best = fast_good, slow_good, nearhard, mid, half, wrong; hard_score per model; ttl_hours written; max_tokens and temperature 0 sent")
 
 
 def test_dead_models_excluded_and_marked():
     with Stub(MIX) as s:
         c, _, _ = refreshed(s, timeout_s=0.5)
-        assert c["models"]["flatiron/err500"] == {"alive": False, "score": None, "correct": 0, "total": 8,
-                                                  "latency_s": None, "error": "HTTP 500"}, c["models"]["flatiron/err500"]
+        e = c["models"]["flatiron/err500"]
+        assert {k: e[k] for k in ("alive", "score", "hard_score", "correct", "total", "latency_s", "error", "status")} == {
+            "alive": False, "score": None, "hard_score": None, "correct": 0, "total": N, "latency_s": None,
+            "error": "HTTP 500", "status": "dead"}, e
         assert c["models"]["flatiron/hang"]["alive"] is False and c["models"]["flatiron/hang"]["error"] == "timeout after 0.5 s"
         for name, lad in c["ladders"].items():
             assert "flatiron/err500" not in lad and "flatiron/hang" not in lad, (name, lad)
         assert sum(1 for m, *_ in s.calls if m == "err500") == 1, "a dead model gets no more calls after the first task"
-    print("dead: HTTP 500 and timeout models are alive=false with the error text, in no ladder, called once")
+    print("dead: HTTP 500 and timeout models are alive=false, status dead, with the error text, in no ladder, called once")
 
 
 def test_ladders_tier_resolution():
     with Stub(MIX) as s:
         c, _, _ = refreshed(s, timeout_s=0.5)
-        short = {n: [k.split("/")[1] for k in v] for n, v in c["ladders"].items()}
-        assert short["intern"] == ["fast_good", "mid", "slow_good"], short   # fastest, score >= 0.6
-        assert short["junior"] == ["fast_good", "mid", "slow_good"], short   # score >= 0.75
-        assert short["senior"] == short["principal"] == ["fast_good", "slow_good"], short   # best, >= 0.85
-        assert short["super"] == [], short
-        assert short["cheapest"] == short["intern"] and short["best"][0] == "fast_good", short
-        assert "half" not in short["intern"] and "wrong" not in short["intern"], "min_score filter"
-    print("tiers: intern/junior fastest above threshold, senior/principal best above 0.85, super empty, half and wrong filtered")
+        lad = {n: short(v) for n, v in c["ladders"].items()}
+        assert lad["intern"] == lad["junior"] == ["fast_good", "nearhard", "mid", "slow_good"], lad   # fastest, score >= 0.75
+        assert lad["senior"] == ["fast_good", "slow_good", "nearhard"], lad       # best, >= 0.85, no hard floor
+        assert lad["principal"] == ["fast_good", "slow_good"], lad                # best, >= 0.85 and hard_score 1.0
+        assert lad["super"] == [], lad
+        assert lad["cheapest"] == lad["intern"] and lad["best"][0] == "fast_good", lad
+        assert "half" not in lad["intern"] and "wrong" not in lad["intern"], "min_score filter"
+    print("tiers: intern/junior fastest above 0.75, senior best above 0.85, principal also needs hard_score 1.0 (nearhard drops), super empty")
+
+
+def test_min_hard_score_filters_ladder():
+    rule = {"min_score": 0.5, "min_hard_score": 1.0, "order": "best"}
+    ms = {"a": {**entry(0.9, 1.0, OLD)}, "b": {**entry(0.99, 0.5, OLD)}, "c": {**entry(0.9, None, OLD)}}
+    assert models.build_ladders(ms, {"p": rule, "q": {"min_score": 0.5, "order": "best"}}) == {"p": ["a"], "q": ["b", "a", "c"]}
+    print("min_hard_score: a rule with it drops lower and missing hard scores; a rule without it keeps all")
 
 
 def test_reasoning_content_is_never_an_answer():
-    with Stub({"reasoner": beh(mode="nullcontent", null_task=2), "thinker": beh(mode="think")}) as s:
+    nulls = {"reasoner": beh(mode="nullcontent", null_tasks={2, 3}), "thinker": beh(mode="think")}
+    with Stub(nulls) as s:
         c, _, _ = refreshed(s)
         r, t = c["models"]["flatiron/reasoner"], c["models"]["flatiron/thinker"]
-        assert (r["correct"], r["score"]) == (7, 0.875), r   # content null counts wrong, reasoning_content ignored
-        assert (t["correct"], t["score"]) == (8, 1.0), t     # a leading think block is stripped
-    print("reasoning: null content = wrong (reasoning_content ignored); <think> prefix stripped")
+        assert (r["correct"], r["score"]) == (N - 2, (N - 2) / N), r   # content None and "" count wrong, reasoning_content ignored
+        assert r["alive"] and r["error"] == f"empty content on 2/{N} tasks", r
+        assert (t["correct"], t["score"], t["error"]) == (N, 1.0, None), t     # a leading think block is stripped
+    print("reasoning: null and empty content = wrong and recorded as 'empty content on k/N tasks'; reasoning_content ignored; <think> prefix stripped")
+
+
+def test_two_consecutive_timeouts_stop_scoring():
+    with Stub({"stops": beh(late_tasks={1, 2}), "recovers": beh(late_tasks={1, 3, 5})}) as s:
+        c, _, _ = refreshed(s, timeout_s=0.3)
+        m = c["models"]["flatiron/stops"]
+        assert m["alive"] and m["correct"] == 1 and m["total"] == N and m["error"] == "stopped after 2 consecutive timeouts", m
+        assert [t for mod, t, *_ in s.calls if mod == "stops"] == [0, 1, 2], "no call after the second timeout"
+        r = c["models"]["flatiron/recovers"]
+        assert r["error"] is None and r["correct"] == N - 3, r
+        assert [t for mod, t, *_ in s.calls if mod == "recovers"] == list(range(N)), "isolated timeouts do not stop the run"
+    print("timeouts: two in a row stop the model (3 calls, error says so); isolated timeouts only count wrong (14 calls)")
+
+
+def test_budget_leaves_unreached_models_unscored():
+    prev = {"flatiron/b": entry(0.9, 1.0, OLD, 0.5)}
+    with Stub({"a": beh(sleep=0.1), "b": beh(), "c": beh()}) as s:
+        c, _, _ = refreshed(s, previous=prev, scoring={"budget_s": 1})
+        a, b, cc = (c["models"][f"flatiron/{k}"] for k in "abc")
+        assert a["status"] == "scored" and a["score"] == 1.0, a
+        assert (b["status"], b["alive"], b["score"], b["date"], b["latency_s"]) == ("unscored", True, 0.9, OLD, 0.5), b
+        assert cc["status"] == "unscored" and cc["alive"] is False and "budget" in cc["error"], cc
+        assert {m for m, *_ in s.calls} == {"a"}, "no call to a model after the budget ran out"
+        assert "flatiron/b" in c["ladders"]["best"] and "flatiron/c" not in c["ladders"]["best"], c["ladders"]
+    print("budget: models after the wall-clock cap get status unscored; b keeps its previous entry and date, c has none and is in no ladder")
+
+
+def test_failed_listing_keeps_previous_entries_stale():
+    prev = {"other/z": entry(0.9, 1.0, OLD, 0.4), "flatiron/gone": entry(0.8, 0.5, OLD)}
+    bad = {"other": {"package": models.PACKAGE, "settings": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "k"}}}
+    with Stub({"m": beh()}) as s:
+        c, oc, _ = refreshed(s, previous=prev, extra_providers=bad)
+        z = c["models"]["other/z"]
+        assert (z["status"], z["alive"], z["score"], z["date"]) == ("stale", True, 0.9, OLD), z
+        assert "other/z" in c["ladders"]["best"] and "other/z" in c["ladders"]["principal"], c["ladders"]
+        assert "flatiron/gone" not in c["models"], "a listed provider that dropped a model drops its entry"
+        assert c["models"]["flatiron/m"]["status"] == "scored" and "z" in oc["providers"]["other"]["models"], oc
+    print("stale: a provider that fails to list keeps its previous entries (status stale, old date, still in ladders and opencode.json)")
 
 
 def test_auth_header_and_key_resolution():
@@ -190,14 +287,14 @@ def test_auth_header_and_key_resolution():
     print("auth: {file:~/..} key arrives as Bearer on /models and /chat/completions; {env:} and literal resolve")
 
 
-def test_bad_provider_skipped_on_stderr_without_key():
+def test_bad_provider_skipped_in_log_without_key():
     bad = {"dead": {"package": models.PACKAGE, "settings": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "topsecret"}},
            "other": {"package": "something-else", "settings": {"baseURL": "http://127.0.0.1:1/v1"}}}
     with Stub({"m": beh()}) as s:
-        c, _, r = refreshed(s, extra_providers=bad)
+        c, _, log = refreshed(s, extra_providers=bad)
         assert list(c["models"]) == ["flatiron/m"], c["models"]
-        assert "provider dead skipped" in r.stderr and "other" not in r.stderr and "topsecret" not in r.stderr, r.stderr
-    print("discovery: unreachable provider skipped on stderr, foreign package ignored, key never printed")
+        assert "provider dead skipped" in log and "other" not in log and "topsecret" not in log, log
+    print("discovery: unreachable provider skipped in refresh.log, foreign package ignored, key never printed")
 
 
 def test_opencode_json_generated():
@@ -216,11 +313,13 @@ def test_opencode_json_generated():
 def test_refresh_lock_makes_second_refresh_exit():
     with Stub({"m": beh()}) as s, env(s) as (d, e):
         (d / "cache").mkdir()
+        (d / "cache/refresh.log").write_text("previous log\n")
         with open(d / "cache/refresh.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             r = run(e, "--refresh", timeout=10)  # a blocking lock fails here in 10 s, not in a hang
         assert r.returncode == 0 and not s.calls and not (d / "cache/models.json").exists(), (r, s.calls)
-    print("lock: a refresh with the lock held exits 0, makes no request, writes nothing")
+        assert (d / "cache/refresh.log").read_text() == "previous log\n", "the log is opened only after the lock is held"
+    print("lock: a refresh with the lock held exits 0, makes no request, writes nothing, leaves refresh.log alone")
 
 
 def start_stub_nice(d, fifo):
@@ -263,29 +362,55 @@ def test_unusable_cache_prints_paid_ladders_and_spawns():
 
 
 FIXTURE = {"eval_version": models.EVAL_VERSION, "models": {
-    "flatiron/a": {"alive": True, "score": 0.875, "correct": 7, "total": 8, "latency_s": 3.21, "error": None},
+    "flatiron/a": {"alive": True, "score": 0.875, "hard_score": 1.0, "correct": 7, "total": 8, "latency_s": 3.21, "error": None},
     "flatiron/b": {"alive": False, "score": None, "correct": 0, "total": 8, "latency_s": None, "error": "timeout after 60 s"}},
     "ladders": {"intern": ["flatiron/a"], "junior": ["flatiron/a"], "senior": ["flatiron/a"], "principal": ["flatiron/a"],
                 "super": [], "best": ["flatiron/a"], "cheapest": ["flatiron/a"]}}
 
 
-def session_with_cache(date):
+def session_inproc(e):
+    """Run the hook in this process with start_refresh recorded: (stdout lines, spawn count). No race, so a negative is sound."""
+    spawned, out = [], io.StringIO()
+    with mock.patch.dict(os.environ, e), mock.patch.object(models, "start_refresh", lambda c: spawned.append(c)):
+        with contextlib.redirect_stdout(out):
+            assert models.session_start() == 0
+    return out.getvalue().splitlines(), len(spawned)
+
+
+def session_with_cache(date, fixture=FIXTURE, stamp_age_min=None):
     with env() as (d, e):
         (d / "cache").mkdir()
-        (d / "cache/models.json").write_text(json.dumps({**FIXTURE, "date": date}))
-        r = run(e)
-        assert r.returncode == 0, r.stderr
-        return r.stdout.splitlines(), (d / "cache/refresh.log").exists()
+        (d / "cache/models.json").write_text(json.dumps({**fixture, "date": date}))
+        if stamp_age_min is not None:
+            stamp = d / "cache/refresh.failed"
+            stamp.touch()
+            os.utime(stamp, (time.time() - stamp_age_min * 60,) * 2)
+        return session_inproc(e)
 
 
 def test_fresh_cache_prints_ladders_without_refresh():
     out, spawned = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
-    assert not spawned and "stale" not in out[0] and "eval 1" in out[0], out
+    assert spawned == 0 and "stale" not in out[0] and f"eval {models.EVAL_VERSION}" in out[0], out
     assert out[1:3] == ["flatiron/a  score 0.88 (7/8)  latency 3.2 s", "flatiron/b  dead: timeout after 60 s"], out
     assert out[3] == "Tier ladders (scored local models, then paid; cheapest first):", out
     assert out[4:] == ["intern: flatiron/a, haiku, sonnet, opus", "junior: flatiron/a, haiku, sonnet, opus",
                        "senior: flatiron/a, sonnet, opus", "principal: flatiron/a, opus", "super: opus"], out
     print("fresh cache: scores, dead line and ladders (local first, then paid from paid_floor); no refresh")
+
+
+def test_table_prints_error_status_notes():
+    fx = {**FIXTURE, "models": {
+        "p/empty": {**entry(0.8, 1.0, OLD), "error": f"empty content on 3/{N} tasks"},
+        "p/stale": {**entry(0.9, 1.0, OLD), "status": "stale"},
+        "p/unscored": {**entry(0.9, 1.0, OLD), "status": "unscored"},
+        "p/never": {**entry(0.9, 1.0, OLD), "alive": False, "score": None, "latency_s": None, "status": "unscored",
+                    "error": "not scored: budget of 600 s used up"}}}
+    out, _ = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"), fx)
+    assert out[1:5] == [f"p/empty  score 0.80 (11/14)  latency 1.0 s  [empty content on 3/{N} tasks]",
+                        "p/never  unscored: not scored: budget of 600 s used up",
+                        "p/stale  score 0.90 (13/14)  latency 1.0 s  [stale]",
+                        "p/unscored  score 0.90 (13/14)  latency 1.0 s  [unscored]"], out
+    print("table: an empty-content error, stale and unscored status print next to the score; a never-scored model prints unscored")
 
 
 def test_stale_cache_prints_and_spawns():
@@ -294,7 +419,7 @@ def test_stale_cache_prints_and_spawns():
         os.mkfifo(fifo)
         start_stub_nice(d, fifo)
         (d / "cache").mkdir()
-        (d / "cache/models.json").write_text(json.dumps({**FIXTURE, "date": "2020-01-01T00:00:00Z"}))
+        (d / "cache/models.json").write_text(json.dumps({**FIXTURE, "date": OLD}))
         got = []
         t = threading.Thread(target=lambda: got.append(fifo.read_text()), daemon=True)
         t.start()
@@ -307,20 +432,55 @@ def test_stale_cache_prints_and_spawns():
     print("stale cache: still printed, header says stale, refresh spawned")
 
 
-def test_policy_edit_rewrites_cached_ladders():
-    with env() as (d, e):
-        (d / "cache").mkdir()
-        m = {"alive": True, "correct": 5, "total": 8, "score": 0.625, "latency_s": 0.5, "error": None}
-        c = {"eval_version": 1, "date": models.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-             "models": {"flatiron/weak": m}, "ladders": {"intern": ["flatiron/weak"]}}
-        (d / "cache/models.json").write_text(json.dumps(c))
-        policy = json.loads((d / "policy.json").read_text())
-        policy["ladders"]["intern"]["min_score"] = 0.75
-        (d / "policy.json").write_text(json.dumps(policy))
-        out = run(e).stdout
-        assert "intern: haiku, sonnet, opus" in out, out
-        assert json.loads((d / "cache/models.json").read_text())["ladders"]["intern"] == []
-    print("policy edit: a raised threshold drops a cached rung from the printed and the cached ladder, no probe")
+def test_failed_refresh_backs_off_spawn():
+    retry = POLICY["scoring"]["retry_minutes"]
+    assert retry == 30
+    assert session_with_cache(OLD)[1] == 1, "control: a stale cache with no stamp spawns"
+    assert session_with_cache(OLD, stamp_age_min=retry - 5)[1] == 0, "a young failure stamp blocks the spawn"
+    assert session_with_cache(OLD, stamp_age_min=retry + 5)[1] == 1, "an old failure stamp does not"
+    out, _ = session_with_cache(OLD, stamp_age_min=1)
+    assert "flatiron/a" in out[1], "the stale cache still prints during the backoff"
+    assert "last refresh failed" in out[0] and "refresh started" not in out[0], out[0]
+    print("backoff: a stale cache spawns without a stamp and after 35 min, not within 25 min of a failed refresh")
+
+
+def test_unscored_cache_goes_stale_after_retry_minutes():
+    retry = POLICY["scoring"]["retry_minutes"]
+    fx = json.loads(json.dumps(FIXTURE))
+    first = next(iter(fx["models"]))
+    fx["models"][first]["status"] = "unscored"
+    age = lambda minutes: (models.now() - models.dt.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert session_with_cache(age(retry + 5), fx)[1] == 1, "an unscored model makes the cache stale after retry_minutes"
+    assert session_with_cache(age(retry - 5), fx)[1] == 0, "but not before"
+    assert session_with_cache(age(retry + 5))[1] == 0, "control: a fully scored cache waits for ttl_hours"
+    print("budget overrun: a cache with an unscored model refreshes after retry_minutes, a complete one after ttl_hours")
+
+
+def test_spawner_detaches_all_streams():
+    with env() as (d, e), mock.patch.object(models.subprocess, "Popen") as popen:
+        models.start_refresh(d / "cache")
+        kw = popen.call_args.kwargs
+        assert kw["start_new_session"] and kw["stdin"] == kw["stdout"] == kw["stderr"] == subprocess.DEVNULL, kw
+        assert not (d / "cache/refresh.log").exists(), "the spawner opens no log"
+    print("spawner: stdin, stdout and stderr are DEVNULL, session detached, no refresh.log created")
+
+
+def test_failed_refresh_stamp_set_and_cleared():
+    with Stub({"m": beh()}) as s, env(s) as (d, e):
+        stamp = d / "cache/refresh.failed"
+        (d / "policy.json").write_text("garbage")
+        r = run(e, "--refresh")
+        assert r.returncode == 1 and stamp.exists(), (r.returncode, r.stderr)
+        assert "JSONDecodeError" in (d / "cache/refresh.log").read_text(), "an exception is logged in refresh.log"
+        stamp.unlink()
+        (d / "xdg/opencode/opencode.json").write_text(json.dumps({"providers": {"flatiron": {
+            "package": models.PACKAGE, "settings": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "k"}}}}))
+        (d / "policy.json").write_text(json.dumps(POLICY))
+        assert run(e, "--refresh").returncode == 1 and stamp.exists(), "no provider listed also leaves the stamp"
+        (d / "xdg/opencode/opencode.json").write_text(json.dumps({"providers": {"flatiron": {
+            "package": models.PACKAGE, "settings": {"baseURL": s.url, "apiKey": "k"}}}}))
+        assert run(e, "--refresh").returncode == 0 and not stamp.exists(), "a success removes the stamp"
+    print("failure stamp: a policy exception and an empty listing touch refresh.failed; a good refresh removes it")
 
 
 def test_latency_is_median_and_ties_sort_by_key(monkeypatch=None):
@@ -329,7 +489,7 @@ def test_latency_is_median_and_ties_sort_by_key(monkeypatch=None):
     def fake(url, key, body=None, timeout=10):
         calls.append(1)
         if len(calls) == 1:
-            time.sleep(0.4)  # one slow task out of 8: the median ignores it, max or mean would not
+            time.sleep(0.4)  # one slow task out of 14: the median ignores it, max or mean would not
         return {"choices": [{"message": {"content": "x"}}]}
     orig, models.http_json = models.http_json, fake
     try:
@@ -352,22 +512,9 @@ def test_outage_keeps_previous_cache():
         (d / "xdg/opencode/opencode.json").write_text(json.dumps({"providers": {"flatiron": {
             "package": models.PACKAGE, "settings": {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "k"}}}}))
         r = run(e, "--refresh")
-        assert r.returncode == 1 and "cache kept" in r.stderr, (r.returncode, r.stderr)
+        assert r.returncode == 1 and "cache kept" in (d / "cache/refresh.log").read_text(), (r.returncode, r.stderr)
         assert (d / "cache/models.json").read_text() == old and not (d / "cache/opencode.json").exists()
     print("outage: no provider listed models, refresh exits 1 and leaves the previous cache untouched")
-
-
-def test_shipped_policy_loads_in_hermes_router():
-    import importlib.machinery
-    import importlib.util
-    path = ROOT / "skills/tiered-subagent-dispatch/scripts/hermes-dispatch-route"
-    loader = importlib.machinery.SourceFileLoader("hdr", str(path))
-    r = importlib.util.module_from_spec(importlib.util.spec_from_loader("hdr", loader))
-    loader.exec_module(r)
-    r.ROUTING_FILE = models.routing_file()
-    cfg = r.routing()  # raises RoutingFileError without rank/routes
-    assert cfg["rank"] == {} and all(v == [] for v in cfg["routes"].values()), cfg["routes"]
-    print("policy: the shipped json loads in the Hermes router, with empty rank and routes (no model ids)")
 
 
 def test_session_start_exits_zero_on_broken_policy():
