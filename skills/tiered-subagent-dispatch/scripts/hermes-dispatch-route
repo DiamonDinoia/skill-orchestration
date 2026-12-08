@@ -159,14 +159,36 @@ DEFAULT_ROUTING = {"rank": {}, "routes": {}, "paid_ladder": ["haiku", "sonnet", 
 SCORED_KINDS = ("code", "debug", "frontend", "research", "prose", "mechanical")
 
 
-def scored_ladders():
-    """ladders of models.json in the orchestration cache, keys without the provider segment; None when unreadable."""
+def scored_state(cfg=None):
+    """(ladders, note) of models.json in the orchestration cache. ladders keeps the keys of the
+    flatiron provider, provider segment stripped; None when unreadable. note flags a missing,
+    stale, other-version or empty cache, else None. A flagged cache stays usable."""
     path = Path(os.environ.get("ORCHESTRATION_CACHE_DIR") or Path.home() / ".cache" / "orchestration") / "models.json"
     try:
-        lad = json.loads(path.read_text())["ladders"]
-        return {t: [k.split("/", 1)[-1] for k in v] for t, v in lad.items()}
+        doc = json.loads(path.read_text())
+        lad = {t: [k.split("/", 1)[1] for k in v if k.split("/", 1)[0] == "flatiron" and "/" in k]
+               for t, v in doc["ladders"].items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
+        return None, "no scored models.json"
+    notes = []
+    want = ((cfg or {}).get("scoring") or {}).get("eval_version")
+    if want is not None and doc.get("eval_version") != want:
+        notes.append(f"models.json eval_version {doc.get('eval_version')}, expected {want}")
+    try:
+        ttl = float(((cfg or {}).get("scoring") or {}).get("ttl_hours", 24))
+        age = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.datetime.strptime(doc["date"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc))
+        if age.total_seconds() > 2 * ttl * 3600:
+            notes.append(f"models.json is {age.total_seconds() / 3600:.0f} h old")
+    except (KeyError, TypeError, ValueError):
+        pass
+    if not any(lad.get(t) for t in ("intern", "junior", "senior", "principal")):
+        notes.append("models.json has empty tier ladders")
+    return lad, "; ".join(notes) or None
+
+
+def scored_ladders():
+    return scored_state()[0]
 
 
 def routing(overlay=True):
@@ -185,7 +207,7 @@ def routing(overlay=True):
         raise RoutingFileError(f"hermes-dispatch-route: {ROUTING_FILE} lacks rank/routes; tried {tried}")
     if not overlay:
         return cfg
-    lad = scored_ladders()
+    lad, _ = scored_state(cfg)
     if lad is None:
         if not cfg["rank"]:
             print("hermes-dispatch-route: no scored models.json and an empty rank: no local rung; run "
@@ -796,17 +818,24 @@ def pick(kind, tier, failed, refresh, needs=None, pin=None, caller=None):
         return {"provider": provider, "model": model, "flags": _rung_flags(provider, model, tcfg, cfg),
                 "reason": f"explicit pin {pin}", "skipped": skipped}
     rungs = _rungs(kind, tier, needs, failed, skipped, None, caller)
+    note = scored_state(cfg)[1]
     if rungs:
         provider, model, _cap = rungs[0]
-        return {"provider": provider, "model": model, "flags": _rung_flags(provider, model, tcfg, cfg),
-                "reason": f"escalation ladder rung for {kind}"
-                          + (f" after {','.join(sorted(failed))} failed" if failed else "")
-                          + _ledger_fb_note(skipped),
-                "skipped": skipped}
-    # The ladder is empty for these needs: blocked, never a substitute rung.
-    return {"provider": None, "model": None, "flags": None,
-            "reason": blocked_line(kind, tier, failed, needs, cfg, flatiron_status(False), _latest_soft()),
-            "skipped": skipped}
+        out = {"provider": provider, "model": model, "flags": _rung_flags(provider, model, tcfg, cfg),
+               "reason": f"escalation ladder rung for {kind}"
+                         + (f" after {','.join(sorted(failed))} failed" if failed else "")
+                         + _ledger_fb_note(skipped),
+               "skipped": skipped}
+    else:  # the ladder is empty for these needs: blocked, never a substitute rung
+        out = {"provider": None, "model": None, "flags": None,
+               "reason": blocked_line(kind, tier, failed, needs, cfg, flatiron_status(False), _latest_soft()),
+               "skipped": skipped}
+    if note:
+        out["scores"] = note
+    if out["provider"] != "flatiron" and (cfg.get("ladders") or {}).get(tier, 0) is not None:  # local rungs by policy (a null ladders rule, super, has none)
+        out["fallback"] = "paid"
+        out["fallback_reason"] = note or "no healthy scored local model for this tier"
+    return out
 
 
 def _lane_entry(rung, tcfg, cfg, tier=None):

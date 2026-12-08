@@ -1,5 +1,5 @@
 """Hermes router reads rank, routes and tier_floor from the scored models.json (standalone and pytest)."""
-import atexit, contextlib, io, json, os, shutil, sys, tempfile
+import atexit, contextlib, datetime, io, json, os, shutil, sys, tempfile
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -103,6 +103,69 @@ def test_three_consumers_agree_weakest_first():
         assert table[t] == lad[t] and routed == stripped, (t, lad[t], table[t], routed)
     print("proved: models.json, SessionStart and the router give one weakest-first order per tier;"
           " principal drops Fast-Hard-Fail, which ranks above its floor model A")
+
+
+def pick_full(tier, doc):
+    """pick() result with models.json = doc (None: no file)."""
+    (CACHE / "models.json").unlink(missing_ok=True)
+    if doc is not None:
+        (CACHE / "models.json").write_text(json.dumps(doc))
+    router.flatiron_status = lambda refresh=False: {m: {"ok": True} for m in (A, B, C)}
+    router._latest_soft = lambda: {"haiku": "claude-haiku-9", "sonnet": "claude-sonnet-9", "opus": "claude-opus-9"}
+    with contextlib.redirect_stderr(io.StringIO()):
+        return router.pick("code", tier, [], False)
+
+
+def doc(ladders=LADDERS, **kw):
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    base = {"eval_version": json.loads(SHIPPED.read_text())["scoring"]["eval_version"], "date": now, "ttl_hours": 24,
+            "ladders": {t: [f"flatiron/{m}" for m in v] for t, v in ladders.items()}}
+    return {**base, **kw}
+
+
+def test_provider_filter():
+    d = doc()
+    d["ladders"]["intern"] = [f"other/{C}", f"flatiron/{B}", f"other/{A}"]
+    (CACHE / "models.json").write_text(json.dumps(d))
+    assert router.scored_ladders()["intern"] == [B]
+    r = pick_full("intern", d)
+    assert (r["provider"], r["model"]) == ("flatiron", B) and "scores" not in r, r
+    print("proved: scored_ladders keeps flatiron keys only; other/<id> twins are ignored, intern first rung", r["model"])
+
+
+def test_missing_cache_falls_back_paid():
+    r = pick_full("intern", None)
+    assert r["provider"] != "flatiron" and r["fallback"] == "paid", r
+    assert r["scores"] == r["fallback_reason"] == "no scored models.json", r
+    print("proved: missing models.json gives fallback paid and the reason in the pick JSON", r["fallback_reason"])
+
+
+def test_mismatch_and_old_cache_usable_and_flagged():
+    r = pick_full("intern", doc(eval_version=99))
+    assert (r["provider"], r["model"]) == ("flatiron", C) and "eval_version 99, expected" in r["scores"], r
+    assert "fallback" not in r, r
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r = pick_full("intern", doc(date=old))
+    assert (r["provider"], r["model"]) == ("flatiron", C) and r["scores"] == "models.json is 60 h old", r
+    r = pick_full("intern", doc(date=(datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=47)).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    assert "scores" not in r, r
+    print("proved: eval mismatch and a cache over 2 x ttl_hours stay usable and are flagged; 47 h is not old")
+
+
+def test_empty_tier_ladders_fall_back_paid():
+    r = pick_full("senior", doc({t: [] for t in LADDERS}))
+    assert r["provider"] != "flatiron" and r["fallback"] == "paid", r
+    assert r["scores"] == r["fallback_reason"] == "models.json has empty tier ladders", r
+    r = pick_full("senior", doc({**LADDERS, "senior": []}))   # one empty tier: no cache note, tier reason
+    assert r["fallback_reason"] == "no healthy scored local model for this tier" and "scores" not in r, r
+    print("proved: empty tier ladders give fallback paid with the reason; one empty tier gets the tier reason")
+
+
+def test_super_never_falls_back():
+    for d in (None, doc(), doc({t: [] for t in LADDERS})):
+        r = pick_full("super", d)
+        assert "fallback" not in r and "fallback_reason" not in r, r
+    print("proved: super carries no fallback key in any cache state")
 
 
 if __name__ == "__main__":
