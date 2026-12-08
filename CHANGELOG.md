@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1 - 2026-12-08
+- Opencode: the generated `opencode.json` copies each provider's full entry. The key stays a `{file:}` reference, never the key itself.
+- Discovery: discovery keeps one provider for each baseURL.
+- Cache: `models.json` records its source providers. A changed opencode config makes SessionStart treat the cache as missing.
+- Version fields are 2.5.1 in every manifest and skill.
+
 ## 2.5.0 - 2026-12-08
 - Models: `scripts/models.py` discovers models from the providers and scores them with a 14-task eval (6 hard). Scores are cached and refresh in the background.
 - Routing: `flatiron-routing.json` holds policy only (score thresholds). It holds no model ids.
