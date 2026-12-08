@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.0 - 2026-12-08
+- Models: `scripts/models.py` discovers models from the providers and scores them with a 14-task eval (6 hard). Scores are cached and refresh in the background.
+- Routing: `flatiron-routing.json` holds policy only (score thresholds). It holds no model ids.
+- Ladders: SessionStart, `fi-run.sh` and the Hermes router use one ladder order, weakest qualifying model first.
+- Hermes: the router reads `models.json` and marks a paid fallback in its output.
+- Opencode: `models.py` generates the opencode config.
+- Refresh: the refresh has a budget and a backoff. It keeps old scores and flags them stale when a refresh fails.
+- Version fields are 2.5.0 in every manifest and skill.
+
 ## 2.4.0 - 2026-12-08
 - Dispatch: `flatiron-routing.json` is the only tier ladder.
 - Dispatch: a child splits its unit only onto a strictly cheaper tier or a flatiron relay. Depth follows the harness limit.
