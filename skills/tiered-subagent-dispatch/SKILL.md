@@ -69,13 +69,7 @@ The manager picks a tier for every task and its floor is the first model. The ti
 2. On an API failure the chain moves to the next stronger healthy flatiron model within one dispatch. A routing child reruns `pick` with `--failed <every model that failed so far>`.
 3. Past the local rungs the chain moves to the paid models of the tier's paid floor, cheapest first. Haiku covers intern and junior. Sonnet covers senior. Opus covers principal and super. The report flags every paid landing. Blocked only when no model fits.
 
-The per-tier ladders use one strength order: Qwen < GLM < MiMo < Kimi-K3 < Haiku < Sonnet < Opus. GLM sits between Qwen and MiMo only while flatiron serves it.
-
-- intern: Qwen, MiMo, Kimi-K3, then haiku, sonnet, opus.
-- junior: Qwen, MiMo, Kimi-K3, then haiku, sonnet, opus.
-- senior: MiMo, Kimi-K3, then sonnet, opus.
-- principal: a MiMo team, a Kimi-K3 team, then one Opus child.
-- super: an Opus team with no local rung. It runs only after principal fails.
+The per-tier ladders live in `references/flatiron-routing.json` only: `tier_floor`, `rank`, `paid_floor` and `paid_ladder` give each tier's rungs, cheapest first. No prose copy of a ladder exists. The strength order is Qwen < GLM < MiMo < Kimi-K3 < Haiku < Sonnet < Opus. GLM sits between Qwen and MiMo only while flatiron serves it. The `super` tier is an Opus team with no local rung. It runs only after principal fails. A principal rung is a team of 3.
 
 Each dispatch reads the served list and health no older than 60 s. A recovered model rejoins with no edit. A new served id joins only after `sync` ranks it.
 
@@ -110,7 +104,7 @@ Escalate only the failing deliverables. A routing child resolves "latest" ids li
 8. Review. One combined reviewer per change set: Sol is the only final reviewer of every change set, and its verdict decides (rule T5 of skill `manager`). No internal principal review runs before or instead of Sol. If Sol is unreachable, the change waits and the manager asks the user; a principal-tier review runs only when the user asks for it. One review round, then at most one fix round and one re-check of the fixed findings only (rule T2). Reviewer output carries only BLOCKER and MAJOR (rule T1). Mechanics, verdicts and stop conditions: `references/review-loop-rules.md`. Load it before the first review run.
 9. Parallel batches and fix rounds. Flatiron work is split and parallel by default. Cut the task into deliverables with disjoint file scopes and one worktree each. The dependency-graph scheduler and its check gate live in skill `manager`. Run the graph check and the idle-capacity split once per batch. Serialize only on a shared file, port, device or a real data dependency. Rules every lane shares go in one common preamble file. After the batch, `git show --stat` per new commit lists only that job's files. Fix-round split granularity follows the fix-split rule of skill `manager`. Merge and proof mechanics: `references/review-loop-rules.md`.
    - Producer and consumer pieces split by file owner. When their data shape is open, the producer's stub is its own node and both sides depend on it.
-   - Any quota-free child may spawn children, per rule D1 of skill `manager`. A paid-quota child never spawns; it reports its split proposal upward. A one-shot leaf stays within `delegation.oneshot_max_children` and can spend both slots in one turn.
+   - Any child may spawn children, per rule D1 and the recursion rule of skill `manager`: only on a strictly cheaper tier or a flatiron relay. A one-shot leaf stays within `delegation.oneshot_max_children` and can spend both slots in one turn.
 10. After a PASS, push the branch, make its CI green, then fast-forward the default branch to the branch tip with `git push origin <sha>:refs/heads/<default>` (no force, no PR). Delete the branch after the default-branch CI is green.
 11. Report in proportion. One line per deliverable that passes. Expand only for failures and user decisions. The report contract and the first line rule live in skill `manager`, `references/child-rules.md`. Relay the review verdict with its path and name the escalated work.
 
