@@ -72,7 +72,9 @@ Kimi-K3 < Haiku < Sonnet < Opus) is dropped; the same model is allowed. A pin ab
 blocked, an exhausted capped ladder is blocked and never climbs past the cap, and gpt-6.2-sol is
 exempt (the reviewer, pin only). An unknown caller id opens no cap.
 Ranks, per-kind hints, paid_ladder and tiers live in ROUTING_FILE (JSON) so they can be tuned without
-editing code.
+editing code. When ${ORCHESTRATION_CACHE_DIR:-~/.cache/orchestration}/models.json is readable, its ladders
+replace rank, routes and tier_floor and the router never writes rank; with no models.json and an empty rank
+the router warns on stderr and offers no local rung.
 ROUTING_FILE resolves over HERMES_DISPATCH_ROUTING_FILE, the references/ dir beside this script's
 skill, then the install layouts under ~/.hermes/skills. A missing or unreadable file exits non-zero
 and prints the paths it tried; there is no silent built-in table.
@@ -154,9 +156,24 @@ DEFAULT_ROUTING = {"rank": {}, "routes": {}, "paid_ladder": ["haiku", "sonnet", 
                              "super":     {"reasoning_effort": "high",   "skills": ["brainstorm", "agent-comms"], "fallback": ["opus"]}}}
 
 
-def routing():
+SCORED_KINDS = ("code", "debug", "frontend", "research", "prose", "mechanical")
+
+
+def scored_ladders():
+    """ladders of models.json in the orchestration cache, keys without the provider segment; None when unreadable."""
+    path = Path(os.environ.get("ORCHESTRATION_CACHE_DIR") or Path.home() / ".cache" / "orchestration") / "models.json"
+    try:
+        lad = json.loads(path.read_text())["ladders"]
+        return {t: [k.split("/", 1)[-1] for k in v] for t, v in lad.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def routing(overlay=True):
     """The routing table from ROUTING_FILE. A missing or unreadable file raises RoutingFileError
-    with the paths it tried; DEFAULT_ROUTING never stands in for the real table."""
+    with the paths it tried; DEFAULT_ROUTING never stands in for the real table. With overlay, a
+    readable scored models.json replaces rank, routes and tier_floor; without one and with an empty
+    rank, a stderr line names the refresh command."""
     tried = ", ".join(str(p) for p in dict.fromkeys([ROUTING_FILE, *routing_candidates()]))
     try:
         cfg = json.loads(ROUTING_FILE.read_text())
@@ -166,6 +183,19 @@ def routing():
         raise RoutingFileError(f"hermes-dispatch-route: {ROUTING_FILE} is invalid JSON ({e}); tried {tried}") from e
     if not (isinstance(cfg, dict) and isinstance(cfg.get("rank"), dict) and isinstance(cfg.get("routes"), dict)):
         raise RoutingFileError(f"hermes-dispatch-route: {ROUTING_FILE} lacks rank/routes; tried {tried}")
+    if not overlay:
+        return cfg
+    lad = scored_ladders()
+    if lad is None:
+        if not cfg["rank"]:
+            print("hermes-dispatch-route: no scored models.json and an empty rank: no local rung; run "
+                  "scripts/models.py --refresh of the orchestration plugin", file=sys.stderr)
+        return cfg
+    best = lad.get("best", [])
+    cfg["rank"] = {m: len(best) - i for i, m in enumerate(best)}
+    cfg["routes"] = {k: list(best) for k in (cfg["routes"] or SCORED_KINDS)}
+    cfg["tier_floor"] = {t: min(lad.get(t) or [None], key=lambda m: cfg["rank"].get(m, 0)) for t in
+                         ("intern", "junior", "senior", "principal", "super")}
     return cfg
 
 
@@ -263,6 +293,8 @@ def _sync_new_ids(models, listed):
     """D7: when the probe sees a served id with no rank, run the sync ranking step for it at once,
     under the existing locks, before any ladder is built. A new id joins the ladder only after
     sync gives it a rank and a features probe; a recovered model rejoins with no edit."""
+    if scored_ladders() is not None:   # the scored cache owns the rank
+        return
     try:
         rank = routing().get("rank") or {}
     except RoutingFileError:
@@ -1116,7 +1148,7 @@ def sync_features(health, listed):
         return
     with _routing_lock():
         before = _sha256(ROUTING_FILE)   # abort the publish if anything edits the json mid-run
-        cfg = routing()
+        cfg = routing(overlay=False)   # this path writes the file back: never persist the overlay
         feats = dict(cfg.get("features") or {})
         ok = {m for m, h in health.items() if h.get("ok")}
         todo = [(m, False) for m in listed if m in ok and m not in feats]
@@ -1320,7 +1352,7 @@ def sync_rank(latest, health, listed):
     and a ranked model the gateway lists no more drops out after 7 days (F2). D7: a new id joins
     the rank map only after its features probe wrote an entry; a failed probe leaves the id out of
     the order and sync_features retries it next cycle."""
-    if routing() is DEFAULT_ROUTING:
+    if scored_ladders() is not None:   # the scored cache owns the rank
         return
     with _routing_lock():
         before = _sha256(ROUTING_FILE)   # abort the publish if anything edits the json mid-run

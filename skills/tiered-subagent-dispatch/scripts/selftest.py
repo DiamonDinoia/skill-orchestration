@@ -8,6 +8,8 @@ BIN = Path.home() / ".local" / "bin"
 # Every check runs against an empty ledger: a path that never exists. The live outcomes ledger
 # demotes real model ids and would make a check depend on the host's run history.
 NO_LEDGER = "/nonexistent/hermes-selftest/ledger.jsonl"
+# The checks use the routing file's own rank: no scored models.json of the host may overlay it.
+os.environ["ORCHESTRATION_CACHE_DIR"] = "/nonexistent/hermes-selftest/cache"
 # Staged runs: HERMES_DISPATCH_BIN names a dir holding a candidate router; absent tools fall to BIN.
 STAGE = Path(os.environ.get("HERMES_DISPATCH_BIN") or BIN)
 
