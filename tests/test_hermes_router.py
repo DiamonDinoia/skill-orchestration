@@ -76,6 +76,35 @@ def test_sync_idle_with_scored_cache():
     print("proved: _sync_new_ids leaves rank sync idle while models.json is in use")
 
 
+def test_three_consumers_agree_weakest_first():
+    """models.json ladders, the SessionStart table and the router pick one order, weakest qualifying first."""
+    import subprocess
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import models
+    policy = json.loads(SHIPPED.read_text())
+    e = lambda s, h, lat: {"alive": True, "score": s, "hard_score": h, "latency_s": lat, "correct": 0, "total": 14, "error": None}
+    ms = {"flatiron/" + A: e(0.9, 1.0, 3.0), "flatiron/" + B: e(0.93, 0.83, 1.0), "flatiron/" + C: e(0.8, 1.0, 0.5),
+          "flatiron/org/Fast-Hard-Fail": e(0.96, 0.5, 0.2)}
+    lad = models.build_ladders(ms, policy["ladders"])
+    want = {"intern": [C, A, B, "org/Fast-Hard-Fail"], "senior": [A, B, "org/Fast-Hard-Fail"], "principal": [A]}
+    for t, w in want.items():
+        assert [k.split("/", 1)[1] for k in lad[t]] == w, (t, lad[t])
+    (CACHE / "models.json").write_text(json.dumps({"eval_version": models.EVAL_VERSION, "date": models.now().strftime(
+        "%Y-%m-%dT%H:%M:%SZ"), "ttl_hours": 24, "models": ms, "ladders": lad}))
+    out = subprocess.run([sys.executable, str(ROOT / "scripts/models.py")], capture_output=True, text=True,
+                         env={**os.environ, "ORCHESTRATION_ROUTING_FILE": str(SHIPPED)}).stdout
+    table = {ln.split(": ")[0]: [x for x in ln.split(": ")[1].split(", ") if "/" in x] for ln in out.splitlines()
+             if ln.split(":")[0] in ("intern", "junior", "senior", "principal", "super")}
+    router.flatiron_status = lambda refresh=False: {k.split("/", 1)[1]: {"ok": True} for k in ms}
+    router._latest_soft = lambda: {}
+    for t in ("intern", "junior", "senior", "principal", "super"):
+        stripped = [k.split("/", 1)[1] for k in lad[t]]
+        routed = [m for p, m, _ in router.ladder(tier=t) if p == "flatiron"]
+        assert table[t] == lad[t] and routed == stripped, (t, lad[t], table[t], routed)
+    print("proved: models.json, SessionStart and the router give one weakest-first order per tier;"
+          " principal drops Fast-Hard-Fail, which ranks above its floor model A")
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

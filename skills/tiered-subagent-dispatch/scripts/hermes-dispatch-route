@@ -72,7 +72,7 @@ Kimi-K3 < Haiku < Sonnet < Opus) is dropped; the same model is allowed. A pin ab
 blocked, an exhausted capped ladder is blocked and never climbs past the cap, and gpt-6.2-sol is
 exempt (the reviewer, pin only). An unknown caller id opens no cap.
 Ranks, per-kind hints, paid_ladder and tiers live in ROUTING_FILE (JSON) so they can be tuned without
-editing code. When ${ORCHESTRATION_CACHE_DIR:-~/.cache/orchestration}/models.json is readable, its ladders
+editing code. When ${ORCHESTRATION_CACHE_DIR:-~/.cache/orchestration}/models.json is readable, its tier ladders set the local rungs and their order, and its ladders
 replace rank, routes and tier_floor and the router never writes rank; with no models.json and an empty rank
 the router warns on stderr and offers no local rung.
 ROUTING_FILE resolves over HERMES_DISPATCH_ROUTING_FILE, the references/ dir beside this script's
@@ -635,8 +635,14 @@ def ladder(needs=None, failed=(), tier=None, pinned=None, caller=None):
         floor = 0                     # a pin overrides the local tier floor
     rungs = [m for m in sorted(rank, key=lambda m: rank[m])
              if on_ladder(m) and m not in failed and health.get(m, {}).get("ok") and fits(m)]
+    scored = None if pinned else scored_ladders()
     if floor is None:
         local = []                                    # no local rung at this tier (super)
+    elif scored is not None:                          # models.json sets members and order, weakest first
+        tl = scored.get(tier if tier in scored else "intern") or []
+        above = [m for m in tl if m in rungs]
+        below = [m for m in rungs if m not in tl]
+        local = above or ([max(below, key=lambda m: rank[m])] if below else [])
     else:
         above = [m for m in rungs if rank[m] >= floor]
         below = [m for m in rungs if rank[m] < floor]

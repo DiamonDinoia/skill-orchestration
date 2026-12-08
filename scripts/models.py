@@ -172,17 +172,21 @@ def score_model(prov, model_id, scoring):
             "latency_s": round(statistics.median(times), 3), "error": "; ".join(notes) or None, "status": "scored"}
 
 
+def strength(km):
+    """The one strength order of every ladder: score, then hard_score, then lower latency, then key."""
+    k, m = km
+    return (m["score"], m.get("hard_score") or 0, -(m["latency_s"] or 0), k)
+
+
 def build_ladders(models, rules):
-    """Alive models with score >= min_score (and hard_score >= min_hard_score when set), sorted by the rule's order.
-    A null rule is an empty ladder."""
+    """Alive models with score >= min_score (and hard_score >= min_hard_score when set). Order "weakest"
+    (the tiers: escalate on failure) is ascending strength; only order "best" is descending.
+    SessionStart, fi-run.sh and the Hermes router all read these lists. A null rule is an empty ladder."""
     out = {}
     for name, rule in rules.items():
-        alive = [(k, m) for k, m in models.items() if m["alive"] and rule and m["score"] >= rule["min_score"]
-                 and (m.get("hard_score") or 0) >= rule.get("min_hard_score", 0)]
-        if rule and rule["order"] == "fastest":
-            alive.sort(key=lambda km: (km[1]["latency_s"], -km[1]["score"], km[0]))
-        else:
-            alive.sort(key=lambda km: (-km[1]["score"], km[1]["latency_s"] or 0, km[0]))
+        alive = sorted(((k, m) for k, m in models.items() if m["alive"] and rule and m["score"] >= rule["min_score"]
+                        and (m.get("hard_score") or 0) >= rule.get("min_hard_score", 0)), key=strength,
+                       reverse=bool(rule) and rule["order"] == "best")
         out[name] = [k for k, _ in alive]
     return out
 
@@ -303,7 +307,7 @@ def render(c, stale, started, path, policy):
         head = [f"Model scores (eval {EVAL_VERSION}, {c['date']}, {path})" + (f" (stale; {why})" if stale else "") + ":"]
         for k, m in sorted(c["models"].items()):
             head.append(model_line(k, m))
-        head.append("Tier ladders (scored local models, then paid; cheapest first):")
+        head.append("Tier ladders (scored local models weakest first, then paid; escalate on failure):")
     return "\n".join(head + [tier_line(t, c["ladders"].get(t) or [], policy) for t in TIERS])
 
 

@@ -208,13 +208,13 @@ def test_ladders_tier_resolution():
     with Stub(MIX) as s:
         c, _, _ = refreshed(s, timeout_s=0.5)
         lad = {n: short(v) for n, v in c["ladders"].items()}
-        assert lad["intern"] == lad["junior"] == ["fast_good", "nearhard", "mid", "slow_good"], lad   # fastest, score >= 0.75
-        assert lad["senior"] == ["fast_good", "slow_good", "nearhard"], lad       # best, >= 0.85, no hard floor
-        assert lad["principal"] == ["fast_good", "slow_good"], lad                # best, >= 0.85 and hard_score 1.0
+        assert lad["intern"] == lad["junior"] == ["mid", "nearhard", "slow_good", "fast_good"], lad   # weakest first, score >= 0.75
+        assert lad["senior"] == ["nearhard", "slow_good", "fast_good"], lad       # weakest first, >= 0.85, no hard floor
+        assert lad["principal"] == ["slow_good", "fast_good"], lad                # >= 0.85 and hard_score 1.0; equal scores: slower first
         assert lad["super"] == [], lad
         assert lad["cheapest"] == lad["intern"] and lad["best"][0] == "fast_good", lad
         assert "half" not in lad["intern"] and "wrong" not in lad["intern"], "min_score filter"
-    print("tiers: intern/junior fastest above 0.75, senior best above 0.85, principal also needs hard_score 1.0 (nearhard drops), super empty")
+    print("tiers: weakest qualifying first; intern/junior above 0.75, senior above 0.85, principal also needs hard_score 1.0 (nearhard drops), super empty; best is the reverse")
 
 
 def test_min_hard_score_filters_ladder():
@@ -392,7 +392,7 @@ def test_fresh_cache_prints_ladders_without_refresh():
     out, spawned = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
     assert spawned == 0 and "stale" not in out[0] and f"eval {models.EVAL_VERSION}" in out[0], out
     assert out[1:3] == ["flatiron/a  score 0.88 (7/8)  latency 3.2 s", "flatiron/b  dead: timeout after 60 s"], out
-    assert out[3] == "Tier ladders (scored local models, then paid; cheapest first):", out
+    assert out[3] == "Tier ladders (scored local models weakest first, then paid; escalate on failure):", out
     assert out[4:] == ["intern: flatiron/a, haiku, sonnet, opus", "junior: flatiron/a, haiku, sonnet, opus",
                        "senior: flatiron/a, sonnet, opus", "principal: flatiron/a, opus", "super: opus"], out
     print("fresh cache: scores, dead line and ladders (local first, then paid from paid_floor); no refresh")
@@ -498,10 +498,10 @@ def test_latency_is_median_and_ties_sort_by_key(monkeypatch=None):
         models.http_json = orig
     assert m["alive"] and m["latency_s"] < 0.05, m
     same = {"alive": True, "score": 1.0, "latency_s": 1.0}
-    lad = models.build_ladders({"p/b": same, "p/a": same}, {"f": {"min_score": 0, "order": "fastest"},
+    lad = models.build_ladders({"p/b": same, "p/a": same}, {"f": {"min_score": 0, "order": "weakest"},
                                                          "b": {"min_score": 0, "order": "best"}})
-    assert lad == {"f": ["p/a", "p/b"], "b": ["p/a", "p/b"]}, lad
-    print("latency: median of the task times (one 0.4 s outlier ignored); equal models sort by key in both orders")
+    assert lad == {"f": ["p/a", "p/b"], "b": ["p/b", "p/a"]}, lad
+    print("latency: median of the task times (one 0.4 s outlier ignored); equal models sort by key, best is the exact reverse")
 
 
 def test_outage_keeps_previous_cache():
