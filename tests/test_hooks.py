@@ -52,11 +52,23 @@ def test_missing_model_disappears():  # positive control: the filter fires
     print("positive control: Kimi-K3 and opus removed from every ladder")
 
 
-def test_empty_and_bad_fixture_exit_zero_without_table():
+def test_empty_and_bad_fixture_print_unfiltered_table():
     for payload in ('{"data": []}', "not json"):
         out = session_start([], payload)
-        assert "(none discovered)" in out and not tier_lines(out), out
-    print("empty and malformed lists: exit 0, no routing table")
+        t = tier_lines(out)
+        assert "(none discovered)" in out and any("unfiltered: no model list" in ln for ln in out), out
+        assert t["intern"] == "Qwen3.8-27B-FP8, MiMo-V2.6-Pro-MOPD, Kimi-K3, haiku, sonnet, opus", t
+        assert len(out) <= 10, out
+    print("empty and malformed lists: exit 0, unfiltered table of at most 10 lines")
+
+
+def test_paid_family_matches_whole_word():  # positive control: a lookalike id must not count
+    t = tier_lines(session_start(["flatiron/moonshotai/Kimi-K3", "x/opus-mini-clone", "x/claude-sonnet-4-5"]))
+    assert t["super"] == "(none)", t
+    assert t["senior"] == "Kimi-K3, sonnet", t
+    t = tier_lines(session_start(["x/claude-opus-4-5"]))
+    assert t["super"] == "opus", t
+    print("paid family: opus-mini-clone is no opus, claude-opus-4-5 is")
 
 
 def test_subagent_start_payload():
@@ -68,6 +80,10 @@ def test_subagent_start_payload():
         assert h["hookEventName"] == "SubagentStart"
         assert "at most 5 lines: status, artifact paths, counts, blockers" in h["additionalContext"]
         assert "strictly cheaper tier or a flatiron relay" in h["additionalContext"]
+    for agent in ("fi-kimi-k3", "fi-glm"):  # relays cannot dispatch: no output
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/subagent-context.py")],
+                           input=json.dumps({"agent_type": agent}), capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout == "", (agent, r.stdout)
     print("SubagentStart: valid payload for sample, empty and malformed stdin")
 
 

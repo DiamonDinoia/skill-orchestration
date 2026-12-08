@@ -12,7 +12,7 @@ Sources, first configured wins:
   OPENAI_API_KEY                     GET api.openai.com/v1/models
   opencode registry                  `opencode models` output lines provider/model
 After the list it prints each tier's ladder from flatiron-routing.json, filtered
-to the discovered models (nothing when the list is empty).
+to the discovered models (unfiltered when the list is empty).
 Results cache at ~/.cache/orchestration/models.list (24h TTL).
 Subscription-auth Claude Code carries no API key: expect an empty list there.
 """
@@ -83,9 +83,11 @@ def render(models):
 
 
 def ladders(models, cfg):
-    """Per tier: ranked flatiron models from the floor up, then paid families from paid_floor."""
-    have = [m.lower() for m in models]
-    local = lambda m: any(h == m.lower() or h.endswith("/" + m.lower()) for h in have)
+    """Per tier: ranked flatiron models from the floor up, then paid families from paid_floor.
+    models None means no filter. A paid family matches a bare name or a claude-* id with the family as a dash-separated word."""
+    have = [m.lower() for m in models or []]
+    fam = lambda f: models is None or any(h.split("/")[-1] == f or h.split("/")[-1].split("-")[:1] == ["claude"] and f in h.split("/")[-1].split("-") for h in have)
+    local = lambda m: models is None or any(h == m.lower() or h.endswith("/" + m.lower()) for h in have)
     paid = cfg["paid_ladder"]
     rank, feats = cfg["rank"], cfg["features"]
     out = []
@@ -96,18 +98,17 @@ def ladders(models, cfg):
                          key=rank.get)
             rungs = [m.split("/")[-1] for m in ids if local(m)]
         pf = cfg["paid_floor"][tier]
-        rungs += [f for f in paid[paid.index(pf):] if any(f in h for h in have)]
+        rungs += [f for f in paid[paid.index(pf):] if fam(f)]
         out.append(f"{tier}: " + (", ".join(rungs) or "(none)"))
     return out
 
 
 def render_routing(models):
-    if not models:
-        return ""
     try:
         cfg = json.loads(ROUTING.read_text())
-        return "\n".join(["Tier ladders (flatiron-routing.json, cheapest first, discovered models only):"]
-                         + ladders(models, cfg))
+        head = ("Tier ladders (flatiron-routing.json, cheapest first, discovered models only):" if models
+                else "Tier ladders (flatiron-routing.json, cheapest first) (unfiltered: no model list):")
+        return "\n".join([head] + ladders(models or None, cfg))
     except Exception as e:
         print(f"models: routing table failed: {e}", file=sys.stderr)
         return ""

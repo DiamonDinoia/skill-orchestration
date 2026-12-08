@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SubagentStart hook: inject the child report schema and the recursion rule.
 
-Reads the hook payload on stdin and ignores it. Every error path exits 0.
+Reads agent_type from the stdin payload and prints nothing for a fi-* relay. Every error path exits 0.
 """
 import json
 import sys
@@ -14,7 +14,9 @@ CONTEXT = (
 )
 
 try:
-    sys.stdin.read()
+    agent = json.loads(sys.stdin.read()).get("agent_type", "")
 except Exception:
-    pass
+    agent = ""
+if agent.startswith("fi-"):  # relays have Bash only and cannot dispatch
+    sys.exit(0)
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": CONTEXT}}))

@@ -172,7 +172,7 @@ def script_absence_findings(root):
     targets = [root / "README.md", root / "INSTALL.md"]
     for folder in ("test", "tests"):
         if (root / folder).is_dir():
-            targets += [p for p in (root / folder).rglob("*") if p.is_file()]
+            targets += [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     findings = []
     for path in targets:
         if path.is_file() and SCRIPT_NAME in path.read_text(errors="ignore"):

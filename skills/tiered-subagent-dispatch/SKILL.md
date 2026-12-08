@@ -40,7 +40,7 @@ Rules that hold:
 - An untiered task routes to intern. The delegation-tiers plugin sets this default.
 - Reasoning effort tops out at high. Max runs only when the user asks for it.
 - A per-model effort override lives in the top-level `efforts` map of `references/flatiron-routing.json`, keyed by model. `sync` writes it from the rejection text. `pick` and `assign` clamp to it. A child that gets a refusal line reports the line and the effort it sent, and the manager reroutes the deliverable. A model's `features` entry may carry `max_effort`; each rung runs at the lower of the requested effort and that cap. Qwen3.8 is capped at medium because it rejects high.
-- Flatiron first. Every task starts at its tier's floor model that has its needs. The tier floor is `tier_floor[TIER]` first, then the legacy `tiers[TIER].min_rank`, then the intern floor; a pin overrides the local tier floor. On an API failure the chain moves up the ladder inside one dispatch, then to the paid models at the tier's paid floor, cheapest first. The report flags every paid landing. Fable is excluded unless the user allows it for one named deliverable.
+- Flatiron first. The Quota rule sets the floor, the chain and the paid landing. Fable is excluded unless the user allows it for one named deliverable.
 - Eligibility is a hard filter. A flatiron model is a ladder rung only when it is healthy and it passes `--needs`. The kind does not select the model. The `routes` lists and the `floors` key order `sync` placement of new models. A missing anchor entry fails closed. Mechanics: `references/routing-mechanics.md`.
 - Spread parallel work over the whole eligible set. `assign` places each node on the eligible model with the fewest in-flight jobs. No model has a job cap. Never split one node for show.
 - The model set comes from the gateway. A routing child runs `hermes-dispatch-route models` and `sync`. See `references/routing-mechanics.md`. Never hand-set a literal model id.
@@ -63,11 +63,11 @@ A `delegate_task` task takes three optional fields. The tier still sets the reas
 
 ## Ladder (per deliverable)
 
-The manager picks a tier for every task and its floor is the first model. The tier floor is `tier_floor[TIER]` first (its model must rank), then the legacy `tiers[TIER].min_rank`, then the intern floor. A pin overrides the local tier floor; a paid pin continues at the paid rungs after it in `paid_ladder`. An API failure moves up the ladder inside one dispatch. A failed check makes the manager rerun the deliverable one tier up. Past Kimi-K3 the paid ladder starts at the tier's paid floor, and the report flags each paid landing. Mistral is pin-only.
+A failed check makes the manager rerun the deliverable one tier up. The Quota rule sets the floor, the pins and the paid landing.
 
 1. The tier's floor model that has the task's needs. The tier floor is `tier_floor[TIER]` first (its model must rank), then the legacy `tiers[TIER].min_rank`, then the intern floor. A routing child runs `hermes-dispatch-route pick <kind> [--tier <tier>]`. The kinds are code, debug, frontend, research, prose, mechanical and vision. It returns `{provider, model, flags, reason, skipped}`. The tier floors the ladder and sets the effort and the skills. When no healthy local model at or above the tier floor fits the needs, the local rungs move below the floor. The local rungs start at the strongest healthy local model there.
 2. On an API failure the chain moves to the next stronger healthy flatiron model within one dispatch. A routing child reruns `pick` with `--failed <every model that failed so far>`.
-3. Past the local rungs the chain moves to the paid models of the tier's paid floor, cheapest first. Haiku covers intern and junior. Sonnet covers senior. Opus covers principal and super. The report flags every paid landing. Blocked only when no model fits.
+3. Past the local rungs the chain moves to the paid models (Quota rule). Blocked only when no model fits.
 
 The per-tier ladders live in `references/flatiron-routing.json` only: `tier_floor`, `rank`, `paid_floor` and `paid_ladder` give each tier's rungs, cheapest first. No prose copy of a ladder exists. The strength order is Qwen < GLM < MiMo < Kimi-K3 < Haiku < Sonnet < Opus. GLM sits between Qwen and MiMo only while flatiron serves it. The `super` tier is an Opus team with no local rung. It runs only after principal fails. A principal rung is a team of 3.
 
