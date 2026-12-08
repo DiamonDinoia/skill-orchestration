@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0 - 2026-12-08
+- Dispatch: `flatiron-routing.json` is the only tier ladder.
+- Dispatch: a child splits its unit only onto a strictly cheaper tier or a flatiron relay. Depth follows the harness limit.
+- Reports: a child report has at most 5 lines: status, artifact paths, counts, blockers.
+- Docs: `skills/manager/references/claude-code-binding.md` is the Claude Code binding reference.
+- Session: the SessionStart hook prints each tier ladder filtered to the discovered models. With no discovered model, it prints the unfiltered ladders.
+- Hooks: the SubagentStart hook adds no context for `fi-*` relays. Relays have Bash only and cannot dispatch.
+- Rules: the team and manager rules are fixed.
+- Tests: test fixes, and `tests/test_hooks.py` covers the hooks.
+- Version fields are 2.4.0 in every manifest and skill.
+
 ## 2.3.9
 - Docs: routing-mechanics.md records the 2026-12-01 pin pitfall. A down top-ranked pin with no flatiron rung above it moves to the tier's paid floor. The rule: check model health with `hermes-dispatch-route models` before a pin, or dispatch by tier with no pin. An empty `"paid_ladder"` keeps auto ladders off paid models; an explicit paid pin still resolves.
 - Version fields are 2.3.9 in every manifest and skill.
