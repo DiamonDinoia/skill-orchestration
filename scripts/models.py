@@ -11,7 +11,9 @@ Sources, first configured wins:
   ANTHROPIC_API_KEY                  GET api.anthropic.com/v1/models
   OPENAI_API_KEY                     GET api.openai.com/v1/models
   opencode registry                  `opencode models` output lines provider/model
-Results cache at ~/.cache/orchestration/models.txt (24h TTL).
+After the list it prints each tier's ladder from flatiron-routing.json, filtered
+to the discovered models (nothing when the list is empty).
+Results cache at ~/.cache/orchestration/models.list (24h TTL).
 Subscription-auth Claude Code carries no API key: expect an empty list there.
 """
 import json
@@ -22,7 +24,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-CACHE = Path.home() / ".cache" / "orchestration" / "models.txt"
+CACHE = Path.home() / ".cache" / "orchestration" / "models.list"
+ROUTING = Path(__file__).resolve().parent.parent / "skills/tiered-subagent-dispatch/references/flatiron-routing.json"
 TTL = 24 * 3600
 
 
@@ -79,6 +82,37 @@ def render(models):
     return "\n".join(lines)
 
 
+def ladders(models, cfg):
+    """Per tier: ranked flatiron models from the floor up, then paid families from paid_floor."""
+    have = [m.lower() for m in models]
+    local = lambda m: any(h == m.lower() or h.endswith("/" + m.lower()) for h in have)
+    paid = cfg["paid_ladder"]
+    rank, feats = cfg["rank"], cfg["features"]
+    out = []
+    for tier, floor in cfg["tier_floor"].items():
+        rungs = []
+        if floor:
+            ids = sorted((m for m in rank if rank[m] >= rank[floor] and feats.get(m, {}).get("ladder") is not False),
+                         key=rank.get)
+            rungs = [m.split("/")[-1] for m in ids if local(m)]
+        pf = cfg["paid_floor"][tier]
+        rungs += [f for f in paid[paid.index(pf):] if any(f in h for h in have)]
+        out.append(f"{tier}: " + (", ".join(rungs) or "(none)"))
+    return out
+
+
+def render_routing(models):
+    if not models:
+        return ""
+    try:
+        cfg = json.loads(ROUTING.read_text())
+        return "\n".join(["Tier ladders (flatiron-routing.json, cheapest first, discovered models only):"]
+                         + ladders(models, cfg))
+    except Exception as e:
+        print(f"models: routing table failed: {e}", file=sys.stderr)
+        return ""
+
+
 def main():
     if "--selftest" in sys.argv:
         import tempfile
@@ -101,22 +135,22 @@ def main():
             assert want in out, (payload, out)
         print("models selftest: 3/3 PASS")
         return 0
+    models = None
     if CACHE.exists() and time.time() - CACHE.stat().st_mtime < TTL:
-        print(CACHE.read_text())
-        return 0
-    try:
-        models = discover()
-    except Exception as e:
-        print(f"models: discover failed: {e}", file=sys.stderr)
-        models = []
-    out = render(models)
-    if models:  # cache only real discoveries, never failures
+        models = CACHE.read_text().split()
+    if not models:
         try:
-            CACHE.parent.mkdir(parents=True, exist_ok=True)
-            CACHE.write_text(out + "\n")
-        except OSError:
-            pass
-    print(out)
+            models = discover()
+        except Exception as e:
+            print(f"models: discover failed: {e}", file=sys.stderr)
+            models = []
+        if models:  # cache only real discoveries, never failures
+            try:
+                CACHE.parent.mkdir(parents=True, exist_ok=True)
+                CACHE.write_text("\n".join(models) + "\n")
+            except OSError:
+                pass
+    print("\n".join(x for x in (render(models), render_routing(models)) if x))
     return 0
 
 
