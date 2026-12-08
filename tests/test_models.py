@@ -247,17 +247,38 @@ def test_two_consecutive_timeouts_stop_scoring():
     print("timeouts: two in a row stop the model (3 calls, error says so); isolated timeouts only count wrong (14 calls)")
 
 
-def test_budget_leaves_unreached_models_unscored():
-    prev = {"flatiron/b": entry(0.9, 1.0, OLD, 0.5)}
-    with Stub({"a": beh(sleep=0.1), "b": beh(), "c": beh()}) as s:
-        c, _, _ = refreshed(s, previous=prev, scoring={"budget_s": 1})
-        a, b, cc = (c["models"][f"flatiron/{k}"] for k in "abc")
-        assert a["status"] == "scored" and a["score"] == 1.0, a
-        assert (b["status"], b["alive"], b["score"], b["date"], b["latency_s"]) == ("unscored", True, 0.9, OLD, 0.5), b
-        assert cc["status"] == "unscored" and cc["alive"] is False and "budget" in cc["error"], cc
-        assert {m for m, *_ in s.calls} == {"a"}, "no call to a model after the budget ran out"
-        assert "flatiron/b" in c["ladders"]["best"] and "flatiron/c" not in c["ladders"]["best"], c["ladders"]
-    print("budget: models after the wall-clock cap get status unscored; b keeps its previous entry and date, c has none and is in no ladder")
+def test_scoring_order_never_measured_then_oldest():
+    prev = {"flatiron/a": entry(0.9, 1.0, "2022-01-01T00:00:00Z"), "flatiron/b": entry(0.9, 1.0, "2021-01-01T00:00:00Z"),
+            "flatiron/c": {**entry(0.9, 1.0, OLD), "date": None}}
+    with Stub({k: beh() for k in "abcd"}) as s:
+        refreshed(s, previous=prev)
+        order = list(dict.fromkeys(m for m, *_ in s.calls))
+    assert order == ["c", "d", "b", "a"], order
+    print("order: never measured (c without a date, d with no entry) first, then the oldest measurement (b 2021, a 2022)")
+
+
+def test_budget_rotation_reaches_every_model():
+    with Stub({"x": beh(sleep=0.1), "y": beh(sleep=0.1)}) as s, env(s, scoring={"budget_s": 2.0}) as (d, e):
+        assert run(e, "--refresh").returncode == 0
+        first = json.loads((d / "cache/models.json").read_text())["models"]
+        assert run(e, "--refresh").returncode == 0
+        second = json.loads((d / "cache/models.json").read_text())["models"]
+    assert [first[f"flatiron/{k}"]["status"] for k in "xy"] == ["scored", "unscored"], first
+    assert second["flatiron/y"]["status"] == "scored" and second["flatiron/x"]["score"] == 1.0, second
+    print("budget: a 2 s budget scores x then cuts y; the next refresh scores y first, x keeps its score")
+
+
+def test_budget_is_a_hard_cap():
+    prev = {"flatiron/slow": entry(0.9, 1.0, OLD, 0.5)}
+    with Stub({"slow": beh(sleep=3.0)}) as s, env(s, timeout_s=60, scoring={"budget_s": 1.0}) as (d, e):
+        seed(d, prev)
+        t0 = time.monotonic()
+        assert run(e, "--refresh").returncode == 0
+        wall = time.monotonic() - t0
+        m = json.loads((d / "cache/models.json").read_text())["models"]["flatiron/slow"]
+    assert wall < 2.5, f"refresh took {wall:.1f} s with a 1 s budget"
+    assert (m["status"], m["score"], m["date"]) == ("unscored", 0.9, OLD), m
+    print(f"budget: a 3 s task under a 1 s budget ends the refresh in {wall:.1f} s; the model keeps its old score, not dead")
 
 
 def test_failed_listing_keeps_previous_entries_stale():
@@ -442,6 +463,36 @@ def test_failed_refresh_backs_off_spawn():
     assert "flatiron/a" in out[1], "the stale cache still prints during the backoff"
     assert "last refresh failed" in out[0] and "refresh started" not in out[0], out[0]
     print("backoff: a stale cache spawns without a stamp and after 35 min, not within 25 min of a failed refresh")
+
+
+def test_spawn_failure_text_and_empty_ladder_warning():
+    old = (models.now() - models.dt.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with env() as (d, e):
+        (d / "cache").mkdir()
+        (d / "cache/models.json").write_text(json.dumps({**FIXTURE, "date": old}))
+
+        def boom(cache):
+            raise OSError("no nice")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, e), mock.patch.object(models, "start_refresh", boom), contextlib.redirect_stdout(out):
+            assert models.session_start() == 0
+        head = out.getvalue().splitlines()[0]
+        assert "refresh could not start: no nice" in head and "last refresh failed" not in head, head
+    weak = {**FIXTURE, "models": {"flatiron/a": {**FIXTURE["models"]["flatiron/a"], "score": 0.5}}}
+    out, _ = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"), weak)
+    assert any(ln.startswith("warning: no scored model qualifies") for ln in out), out
+    out, _ = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert not any(ln.startswith("warning:") for ln in out), "control: a qualifying model prints no warning"
+    print("session start: a failed spawn says the refresh could not start; empty tier ladders print a warning")
+
+
+def test_failure_stamp_before_the_lock():
+    with env() as (d, e):
+        (d / "cache").mkdir()
+        (d / "cache/refresh.lock").mkdir()  # open() of the lock fails before any lock is held
+        r = run(e, "--refresh")
+        assert r.returncode == 1 and (d / "cache/refresh.failed").exists(), (r.returncode, r.stderr)
+    print("refresh: a failure before the lock (lock file unopenable) still leaves refresh.failed")
 
 
 def test_unscored_cache_goes_stale_after_retry_minutes():

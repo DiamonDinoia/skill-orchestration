@@ -137,19 +137,25 @@ def error_text(e, timeout):
     return str(e)
 
 
-def score_model(prov, model_id, scoring):
+def score_model(prov, model_id, scoring, deadline=float("inf")):
     """Run the eval on one model. A first-task error marks it dead; a later error counts the task wrong.
-    Two consecutive timeouts stop the run: the rest of the tasks count wrong."""
+    Two consecutive timeouts stop the run: the rest of the tasks count wrong. Each call waits at most
+    until the deadline (time.monotonic()); a run the deadline cuts short returns None (not scored)."""
     n, n_hard = len(EVAL), sum(h for *_, h in EVAL)
     correct = hard_correct = empty = streak = 0
     times, notes = [], []
     for i, (prompt, pattern, hard) in enumerate(EVAL):
         body = {"model": model_id, "messages": [{"role": "user", "content": prompt}],
                 "max_tokens": scoring["max_tokens"], "temperature": 0}
+        timeout = min(scoring["timeout_s"], deadline - time.monotonic())
+        if timeout <= 0:
+            return None
         t0 = dt.datetime.now()
         try:
-            msg = http_json(prov["baseURL"] + "/chat/completions", prov["key"], body, scoring["timeout_s"])["choices"][0]["message"]
+            msg = http_json(prov["baseURL"] + "/chat/completions", prov["key"], body, timeout)["choices"][0]["message"]
         except Exception as e:
+            if is_timeout(e) and timeout < scoring["timeout_s"]:
+                return None  # the budget, not the model, ran out
             if i == 0:
                 return {"alive": False, "score": None, "hard_score": None, "correct": 0, "total": n, "latency_s": None,
                         "error": error_text(e, scoring["timeout_s"]), "status": "dead"}
@@ -191,12 +197,18 @@ def build_ladders(models, rules):
     return out
 
 
+def priority(prev):
+    """Scoring order key: never measured first (no entry or no date), then the oldest measurement."""
+    date = (prev or {}).get("date")
+    return (date is not None, date or "")
+
+
 def kept(prev, status, reason, date):
-    """The previous entry under a new status, or a dead one when there is none."""
+    """The previous entry under a new status, or a dead one with no date (never measured) when there is none."""
     if prev:
         return {**prev, "status": status, "date": prev.get("date", date)}
     return {"alive": False, "score": None, "hard_score": None, "correct": 0, "total": len(EVAL), "latency_s": None,
-            "error": reason, "status": status, "date": date}
+            "error": reason, "status": status, "date": None}
 
 
 def score_all(cache, policy):
@@ -211,12 +223,13 @@ def score_all(cache, policy):
     models, oc_models = {}, {}
     for name, prov in providers.items():
         oc_models[name] = {"models": {i: {"name": i, **policy["opencode_model_defaults"]} for i in prov["ids"]}}
-        for i in prov["ids"]:
-            key = f"{name}/{i}"
-            if time.monotonic() - start >= scoring["budget_s"]:
-                models[key] = kept(prev_models.get(key), "unscored", f"not scored: budget of {scoring['budget_s']:g} s used up", prev_date)
-            else:
-                models[key] = {**score_model(prov, i, scoring), "date": stamp}
+    todo = [(f"{name}/{i}", prov, i) for name, prov in providers.items() for i in prov["ids"]]
+    todo.sort(key=lambda t: priority(prev_models.get(t[0])) + (t[0],))
+    deadline = start + scoring["budget_s"]
+    for key, prov, i in todo:  # never scored first, then the oldest score: refreshes in a row reach every model
+        m = score_model(prov, i, scoring, deadline)
+        models[key] = ({**m, "date": stamp} if m else
+                       kept(prev_models.get(key), "unscored", f"not scored: budget of {scoring['budget_s']:g} s used up", prev_date))
     for key, m in prev_models.items():
         name, _, i = key.partition("/")
         if name in failed:
@@ -235,22 +248,25 @@ def score_all(cache, policy):
 def refresh():
     """Score under the lock. The log is refresh.log, opened after the lock is held. A failure leaves refresh.failed."""
     cache = cache_dir()
-    cache.mkdir(parents=True, exist_ok=True)
-    with open(cache / "refresh.lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0  # another refresh runs
-        sys.stderr = open(cache / "refresh.log", "w", buffering=1)  # the last refresh only
-        try:
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        with open(cache / "refresh.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0  # another refresh runs
+            sys.stderr = open(cache / "refresh.log", "w", buffering=1)  # the last refresh only
             rc = score_all(cache, json.loads(routing_file().read_text()))
-        except Exception as e:
-            print(f"models: {type(e).__name__}: {e}", file=sys.stderr)
-            rc = 1
+    except Exception as e:
+        print(f"models: {type(e).__name__}: {e}", file=sys.stderr)
+        rc = 1
+    try:
         if rc:
             (cache / "refresh.failed").touch()
         else:
             (cache / "refresh.failed").unlink(missing_ok=True)
+    except OSError as e:
+        print(f"models: failure stamp not written: {e}", file=sys.stderr)
     return rc
 
 
@@ -298,8 +314,7 @@ def model_line(k, m):
             + (f"  [{'; '.join(notes)}]" if notes else ""))
 
 
-def render(c, stale, started, path, policy):
-    why = "a background refresh started" if started else "the last refresh failed; the next try waits for retry_minutes"
+def render(c, stale, why, path, policy):
     if c is None:
         head = [f"No model scores yet; {why}. Tiers use the paid ladder:"]
         c = {"models": {}, "ladders": {}}
@@ -307,6 +322,8 @@ def render(c, stale, started, path, policy):
         head = [f"Model scores (eval {EVAL_VERSION}, {c['date']}, {path})" + (f" (stale; {why})" if stale else "") + ":"]
         for k, m in sorted(c["models"].items()):
             head.append(model_line(k, m))
+        if not any(c["ladders"].get(t) for t in TIERS):
+            head.append("warning: no scored model qualifies for any tier; every tier uses the paid ladder")
         head.append("Tier ladders (scored local models weakest first, then paid; escalate on failure):")
     return "\n".join(head + [tier_line(t, c["ladders"].get(t) or [], policy) for t in TIERS])
 
@@ -315,17 +332,18 @@ def session_start():
     policy = json.loads(routing_file().read_text())
     path = cache_dir() / "models.json"
     c, stale = load_cache(path, policy["scoring"])
-    started = stale and not backing_off(cache_dir(), policy["scoring"]["retry_minutes"])
-    if started:
+    why = "the last refresh failed; the next try waits for retry_minutes"
+    if stale and not backing_off(cache_dir(), policy["scoring"]["retry_minutes"]):
         try:
             start_refresh(cache_dir())
+            why = "a background refresh started"
         except OSError as e:
-            started = False
+            why = f"the refresh could not start: {e}"
             print(f"models: refresh not started: {e}", file=sys.stderr)
     if c is not None and c["ladders"] != (ladders := build_ladders(c["models"], policy["ladders"])):
         c["ladders"] = ladders  # a policy edit takes effect without new probe calls
         write_atomic(path, c)
-    print(render(c, stale, started, path, policy))
+    print(render(c, stale, why, path, policy))
     return 0
 
 
