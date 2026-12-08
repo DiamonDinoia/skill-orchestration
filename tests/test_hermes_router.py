@@ -90,9 +90,10 @@ def test_three_consumers_agree_weakest_first():
     for t, w in want.items():
         assert [k.split("/", 1)[1] for k in lad[t]] == w, (t, lad[t])
     (CACHE / "models.json").write_text(json.dumps({"eval_version": models.EVAL_VERSION, "date": models.now().strftime(
-        "%Y-%m-%dT%H:%M:%SZ"), "ttl_hours": 24, "models": ms, "ladders": lad}))
+        "%Y-%m-%dT%H:%M:%SZ"), "ttl_hours": 24, "providers": [], "models": ms, "ladders": lad}))
     out = subprocess.run([sys.executable, str(ROOT / "scripts/models.py")], capture_output=True, text=True,
-                         env={**os.environ, "ORCHESTRATION_ROUTING_FILE": str(SHIPPED)}).stdout
+                         env={**os.environ, "ORCHESTRATION_ROUTING_FILE": str(SHIPPED),
+                              "XDG_CONFIG_HOME": str(TMP / "no-config")}).stdout
     table = {ln.split(": ")[0]: [x for x in ln.split(": ")[1].split(", ") if "/" in x] for ln in out.splitlines()
              if ln.split(":")[0] in ("intern", "junior", "senior", "principal", "super")}
     router.flatiron_status = lambda refresh=False: {k.split("/", 1)[1]: {"ok": True} for k in ms}

@@ -382,7 +382,7 @@ def test_unusable_cache_prints_paid_ladders_and_spawns():
         session(bad, label)
 
 
-FIXTURE = {"eval_version": models.EVAL_VERSION, "models": {
+FIXTURE = {"eval_version": models.EVAL_VERSION, "providers": [], "models": {
     "flatiron/a": {"alive": True, "score": 0.875, "hard_score": 1.0, "correct": 7, "total": 8, "latency_s": 3.21, "error": None},
     "flatiron/b": {"alive": False, "score": None, "correct": 0, "total": 8, "latency_s": None, "error": "timeout after 60 s"}},
     "ladders": {"intern": ["flatiron/a"], "junior": ["flatiron/a"], "senior": ["flatiron/a"], "principal": ["flatiron/a"],
@@ -566,6 +566,36 @@ def test_outage_keeps_previous_cache():
         assert r.returncode == 1 and "cache kept" in (d / "cache/refresh.log").read_text(), (r.returncode, r.stderr)
         assert (d / "cache/models.json").read_text() == old and not (d / "cache/opencode.json").exists()
     print("outage: no provider listed models, refresh exits 1 and leaves the previous cache untouched")
+
+
+def test_generated_provider_is_self_contained_and_keyless():
+    with Stub({"m": beh()}) as s:
+        _, oc, _ = refreshed(s)
+    p = oc["providers"]["flatiron"]
+    assert p["package"] == models.PACKAGE and p["settings"] == {"baseURL": s.url, "apiKey": "{file:~/key.txt}"}, p
+    assert "sekret" not in json.dumps(oc), "the resolved key never reaches the generated file"
+    print("opencode.json: each provider carries its package and settings with the {file:} reference, never the key")
+
+
+def test_one_provider_per_base_url():
+    with Stub({"m": beh()}) as s:
+        dup = {"another": {"package": models.PACKAGE, "settings": {"baseURL": s.url + "/", "apiKey": "{file:~/key.txt}"}}}
+        c, oc, log = refreshed(s, extra_providers=dup)
+        calls = len(s.calls)
+    assert sorted(c["models"]) == ["another/m"] and list(oc["providers"]) == ["another"], (sorted(c["models"]), list(oc["providers"]))
+    assert calls == len(models.EVAL), calls
+    assert "provider flatiron skipped: same baseURL as another" in log, log
+    assert c["providers"] == [f"another={s.url}"], c["providers"]
+    print("discovery: two providers on one baseURL give one provider, one eval run, a log line, and the cache signature")
+
+
+def test_cache_from_other_providers_is_replaced():
+    fx = {**FIXTURE, "providers": ["kimi-k3=https://gw/v1"]}
+    out, spawned = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"), fx)
+    assert spawned == 1 and out[0].startswith("No model scores yet"), out
+    out, spawned = session_with_cache(models.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert spawned == 0, "control: a cache built from the current providers is kept"
+    print("session start: a cache built from other opencode providers counts as missing and starts a refresh")
 
 
 def test_session_start_exits_zero_on_broken_policy():

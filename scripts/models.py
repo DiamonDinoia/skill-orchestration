@@ -97,19 +97,39 @@ def http_json(url, key, body=None, timeout=10):
         return json.loads(r.read())
 
 
-def discover():
-    """({provider: {"baseURL", "key", "ids"}} for each listable openai-compatible provider, names of the providers that failed)."""
+def config_providers():
+    """{name: provider entry without models} of the openai-compatible providers in the opencode config,
+    one per baseURL (the first wins): two names for one endpoint would score every model twice."""
     cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     try:
         providers = json.loads((cfg_home / "opencode" / "opencode.json").read_text()).get("providers") or {}
     except (OSError, ValueError, AttributeError) as e:
         print(f"models: opencode config unreadable: {e}", file=sys.stderr)
-        return {}, []
-    out, failed = {}, []
+        return {}
+    out, seen = {}, {}
     for name, p in providers.items():
         s = p.get("settings") or {}
         if p.get("package") != PACKAGE or not s.get("baseURL"):
             continue
+        url = s["baseURL"].rstrip("/")
+        if url in seen:
+            print(f"models: provider {name} skipped: same baseURL as {seen[url]}", file=sys.stderr)
+            continue
+        seen[url] = name
+        out[name] = {k: v for k, v in p.items() if k != "models"}
+    return out
+
+
+def provider_signature(providers):
+    """The provider names and endpoints a cache was built from; a change makes the cache stale."""
+    return sorted(f"{n}={p['settings']['baseURL'].rstrip('/')}" for n, p in providers.items())
+
+
+def discover(providers):
+    """({provider: {"baseURL", "key", "ids"}} for each listable provider of config_providers(), names of the providers that failed)."""
+    out, failed = {}, []
+    for name, p in providers.items():
+        s = p["settings"]
         try:
             key = resolve_key(s.get("apiKey"))
             ids = [m["id"] for m in http_json(s["baseURL"].rstrip("/") + "/models", key)["data"]]
@@ -213,16 +233,17 @@ def kept(prev, status, reason, date):
 
 def score_all(cache, policy):
     scoring = policy["scoring"]
-    providers, failed = discover()
+    defs = config_providers()
+    providers, failed = discover(defs)
     if not providers:  # a gateway outage must not replace good scores with an empty list
         print("models: no provider listed models; cache kept", file=sys.stderr)
         return 1
-    prev, _ = load_cache(cache / "models.json", policy["scoring"])
+    prev, _ = load_cache(cache / "models.json", policy["scoring"], None)
     prev_models, prev_date = (prev["models"], prev["date"]) if prev else ({}, None)
     stamp, start = now().strftime("%Y-%m-%dT%H:%M:%SZ"), time.monotonic()
     models, oc_models = {}, {}
-    for name, prov in providers.items():
-        oc_models[name] = {"models": {i: {"name": i, **policy["opencode_model_defaults"]} for i in prov["ids"]}}
+    for name, prov in providers.items():  # the full provider entry: the generated file works without the global one
+        oc_models[name] = {**defs[name], "models": {i: {"name": i, **policy["opencode_model_defaults"]} for i in prov["ids"]}}
     todo = [(f"{name}/{i}", prov, i) for name, prov in providers.items() for i in prov["ids"]]
     todo.sort(key=lambda t: priority(prev_models.get(t[0])) + (t[0],))
     deadline = start + scoring["budget_s"]
@@ -234,10 +255,10 @@ def score_all(cache, policy):
         name, _, i = key.partition("/")
         if name in failed:
             models[key] = kept(m, "stale", f"provider {name} did not list models", prev_date)
-            oc_models.setdefault(name, {"models": {}})["models"][i] = {"name": i, **policy["opencode_model_defaults"]}
+            oc_models.setdefault(name, {**defs[name], "models": {}})["models"][i] = {"name": i, **policy["opencode_model_defaults"]}
     ladders = build_ladders(models, policy["ladders"])
     write_atomic(cache / "models.json", {"eval_version": EVAL_VERSION, "date": stamp, "ttl_hours": scoring["ttl_hours"],
-                                         "models": models, "ladders": ladders})
+                                         "providers": provider_signature(defs), "models": models, "ladders": ladders})
     oc = {"$schema": "https://opencode.ai/config.json", "providers": oc_models}
     if ladders["best"]:
         oc["model"] = ladders["best"][0]
@@ -272,12 +293,14 @@ def refresh():
 
 # ---- session start
 
-def load_cache(path, scoring):
+def load_cache(path, scoring, signature):
     """(cache, stale). cache is None when the file is missing, garbage or from another eval version.
-    A cache with an unscored model (budget overrun) is stale after retry_minutes, not after ttl_hours."""
+    A cache with an unscored model (budget overrun) is stale after retry_minutes, not after ttl_hours.
+    A cache built from other opencode providers than signature (None: no check) is None: its ids do not resolve."""
     try:
         c = json.loads(path.read_text())
         assert c["eval_version"] == EVAL_VERSION and isinstance(c["models"], dict) and isinstance(c["ladders"], dict)
+        assert signature is None or c.get("providers") == signature
         age = now() - dt.datetime.strptime(c["date"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except (OSError, ValueError, KeyError, TypeError, AssertionError):
         return None, True
@@ -331,7 +354,7 @@ def render(c, stale, why, path, policy):
 def session_start():
     policy = json.loads(routing_file().read_text())
     path = cache_dir() / "models.json"
-    c, stale = load_cache(path, policy["scoring"])
+    c, stale = load_cache(path, policy["scoring"], provider_signature(config_providers()))
     why = "the last refresh failed; the next try waits for retry_minutes"
     if stale and not backing_off(cache_dir(), policy["scoring"]["retry_minutes"]):
         try:
