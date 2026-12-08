@@ -115,17 +115,17 @@ The manager updates Split Status cells, deliverable checkboxes, and Rounds appen
 | Critic | `senior` |
 | Reviewer | Sol (T5) |
 
-Briefs name a tier, never a model. The manager skill states the model pinning rule once, and the harness resolves the model at dispatch. If a mapped role has no dispatchable child, the manager does the work inline and records the fallback in Notes. The manager never plays critic or reviewer on its own work. If no child can run those roles, it asks the user.
+Briefs name a tier, never a model. The manager skill states the model pinning rule once, and the harness resolves the model at dispatch. If a mapped role has no dispatchable child, the manager does the work inline only where the harness has no subagent mechanism (skill `manager`, No-subagent fallback), and records the fallback in Notes. The manager never plays critic or reviewer on its own work. If no child can run those roles, it asks the user.
 
 Cross-harness conventions outside this section: the slash invocations (`/team ...`), the `.claude/team.md` path, the frontmatter `description`, and the Claude-side key `disable-model-invocation`.
 
 ## Rules
 
 - The standing rules file of the running harness binds every engineer. Claude Code uses `~/.claude/CLAUDE.md`.
-- Critics and reviewers never edit the code or the branch. Engineers edit only their own worktree. The manager edits the state file, PRUNE removals, conflict resolutions, and, as an inline engineer, that engineer's worktree.
+- Critics and reviewers never edit the code or the branch. Engineers edit only their own worktree. The manager edits no file itself, unless the user allows that step. An intern child edits the state file, applies PRUNE removals and resolves conflicts on the manager's order.
 - A reviewer never reviews its own work. Every review uses fresh context. One combined reviewer per change set: Sol is the only final reviewer and its verdict decides (T5). No reviewer chains.
 - Merges and `team/*` deletions need user consent. The manager asks once per execute run. The consent names the merge and deletion list it covers; items outside that list re-ask.
 - Any agent may emit `[ESCALATE-TO-MANAGER] <problem> <options> <recommendation>`. The manager resolves and records the decision in Notes.
 - While agents run, the manager advances other round work and never re-reads the agents' files.
-- A failure is a REJECT verdict or a dropout. An escalation is not a failure. The second failure moves the subproblem up one tier (D1). The third failure of one subproblem escalates to the user.
+- A failure is a REJECT verdict or a dropout. An escalation is not a failure. Each failure moves the subproblem up one tier (D1). The third failure of one subproblem escalates to the user.
 - At cleanup, remove worktrees with `git worktree remove --force` and delete merged and failed `team/*` branches. Ask before deleting anything the run did not create. Keep the state file.

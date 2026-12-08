@@ -5,6 +5,8 @@ mechanism, act as the cheapest tier that can do the job instead of dispatching.
 
 # Manager
 
+On Claude Code, map the tool names of this skill with `references/claude-code-binding.md`.
+
 The task is whatever the invocation asked for. Absent a task, ask for it.
 
 ## Persistence
@@ -65,7 +67,7 @@ The review brief tells the reviewer to load the review skill of the current harn
 
 ## Dispatch tiers
 
-The manager names a tier, never a model. The harness maps tier to model through agents named after the tiers. A binding may attach reasoning effort, extra skills and fallback models per tier. A brief never pins a model name, with two exceptions. The exceptions are a user-named reviewer, and a lane pin when `assign` cannot fit the wave. Resolve models at dispatch through the binding.
+The manager names a tier, never a model. The harness maps tier to model through agents named after the tiers. A binding may attach reasoning effort, extra skills and fallback models per tier. A brief never pins a model name, with two exceptions. The exceptions are a user-named reviewer, a lane pin when `assign` cannot fit the wave, and a flatiron relay named by its agent on Claude Code. Resolve models at dispatch through the binding.
 
 The ranker's placement reasons are not persisted. Only the rank order survives. A report quotes the ranking and never a rationale for it. Where a tier agent is missing, prepend the role description to the default subagent prompt and take the closest model class. Map the session-start provider list from `hermes-dispatch-route models` to tiers. An empty list means harness defaults.
 
@@ -87,7 +89,7 @@ A team is 3 children on one ladder rung. `lanes` and `assign` mark a team rung w
 
 ## Divide and conquer
 
-D1 Divide and conquer. Split a unit until each leaf fits the cheapest tier that can pass its check. Each leaf has its own files, a check that can fail, and a short brief. A child that finds its unit too hard splits it again, up to the harness depth limit. Any quota-free child may spawn. A leaf moves up one tier only after it fails its check. Each parent merges its children's reports and passes up only what its own parent needs. Leaf tiers use only models proven to make tool calls by a short probe, not the tier name.
+D1 Divide and conquer. Split a unit until each leaf fits the cheapest tier that can pass its check. Each leaf has its own files, a check that can fail, and a short brief. A child that finds its unit too hard splits it again, up to the harness depth limit. Any child may spawn, under the recursion rule in Free-tier children. A leaf moves up one tier only after it fails its check. Each parent merges its children's reports and passes up only what its own parent needs. Leaf tiers use only models proven to make tool calls by a short probe, not the tier name.
 
 Split work recursively until each node carries one concern, one file set and one check. Stop splitting when the node is small enough for an intern. Then assign it to `intern`. Split depth beats tier height. Many small low-tier nodes finish before few large high-tier nodes. An intern failure escalates that node one tier. Do not re-split a node that is already one concern. Re-split only when new independent concerns appear. Use escalation for a capability failure and a split for a scope problem.
 
@@ -103,7 +105,7 @@ The manager names the skills each deliverable needs. A missing one goes in an in
 
 ## Free-tier children
 
-A child on a quota-free model may get the `team` and `brainstorm` skills and spawn children up to the harness depth limit. A paid-quota child never spawns children. Every level obeys the same tier, brief and report rules. A child that cannot ask the user escalates user-question steps to its parent. A team run inside a child keeps the team skill's not-supported sentence. Assign `team` only to a child that can still spawn. Otherwise split the work into leaf deliverables.
+Any child may split its unit and dispatch children, only on a strictly cheaper tier than its own or on a flatiron relay. Depth follows the harness limit. A child on a flatiron relay may get the `team` and `brainstorm` skills. Every level obeys the same tier, brief and report rules. A child that cannot ask the user escalates user-question steps to its parent. A team run inside a child keeps the team skill's not-supported sentence. Assign `team` only to a child that can still spawn. Otherwise split the work into leaf deliverables.
 
 The ladder moves to a paid model only after the strongest fitting flatiron model fails, cheapest first: haiku, sonnet, opus. A paid charge that the ladder did not justify is a dispatch defect. The user sees it directly in usage. Dispatch every wave to the cheapest tier that can do the job. Every paid run and every super run is flagged in the report. The rule covers wait-and-relay children as hard as workers. A waiting child still bills its own model each turn it is woken. The pin check on the first report line applies to launchers too.
 
